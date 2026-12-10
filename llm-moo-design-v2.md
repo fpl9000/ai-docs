@@ -280,6 +280,8 @@ Because methods run with owner authority, caller identity is *not* the primary s
 
 **Status: Proposed (pending review).** This subsection answers Section 17 item 9 with a concrete definition of `MechanicalRule`. Nothing in it is decided until Fran approves it. It is written in the indicative mood ("the evaluator does X") because that is easier to read, but every rule below is a proposal, and the open points at the end name the parts that most need a decision. It refines the suggested default for item B1 of the implementation plan (`nl-moo-implementation-plan.md` in the `fpl9000/nl-moo` repository), chiefly by replacing "one guard plus an else branch" with an ordered list of guarded cases, and by requiring guards to produce booleans instead of relying on truthiness.
 
+**Decided so far:** open point 1, message scopes as selectors (Dec 9, 2026). The rest of this subsection remains a proposal.
+
 #### What the format must do
 
 Section 4.3 describes a mechanical method informally as "guard conditions over properties, plus a fixed effect list with template messages." Turning that into something the engine can run, store, and check imposes six requirements, and the proposal is shaped by them:
@@ -341,7 +343,9 @@ type EffectTmpl struct {
 
 // MessageTmpl is an effects-document message whose text is a template.
 type MessageTmpl struct {
-    Scope   Selector   `json:"scope"`             // Who hears it. Must appear in
+    Scope   Selector   `json:"scope"`             // Who hears it: any selector that
+                                                  // resolves to an object (Section
+                                                  // 7.3). Must appear in
                                                   // Contract.Messages.
     Text    Template   `json:"text"`              // Text with {expr} placeholders.
     Exclude []Selector `json:"exclude,omitempty"` // e.g. ["caller"] for text written
@@ -446,7 +450,7 @@ When `@program` (or the bootstrap loader) saves a mechanical method, it parses t
 - Every expression and template parses, names only known roots and functions, and passes each function the right number of arguments.
 - Every `move` effect matches a `MoveRule` of the contract: some rule's `object` equals the effect's `obj` and that rule's `to` list contains the effect's `to`, compared as selectors after normalizing whitespace.
 - Every `set_prop` effect matches a `WriteRule`, whose `prop` must equal the effect's `obj` and `prop` joined with a dot (for example `this.open`). If the value is a literal, its JSON type must match the rule's type and lie within its range; if the value is computed and its type is evident from the expression (a comparison is boolean, an arithmetic result is a number, a string literal is a string), that type must match too. Values whose type cannot be known until runtime are checked at runtime.
-- Every message's `scope` appears in the contract's `Messages` list.
+- Every message's `scope` appears in the contract's `Messages` list, compared as selectors after normalizing whitespace, exactly as for `move` targets. The entries of `exclude` are selectors too, but they only narrow who hears a message, so the contract does not list them.
 - A `refuse` outcome has no effects, and a non-zero `Draws` comes with `Random: true` in the contract.
 
 Save also produces warnings, which do not block saving: a rule whose last case is not `true` and that has no `else` can fall through to the default refusal, and a `this.p` path naming a property that the object being programmed does not define or inherit is probably a typo.
@@ -554,7 +558,7 @@ A short third case shows why evaluating against the pre-effect state is the conv
                   { "scope": "this.destination", "text": "{caller} arrives." } ] } }
 ```
 
-Here `caller.location` names the room being left, because effects do not see each other. (The `this.destination` scope assumes the first open point below is settled in favor of selector scopes.)
+Here `caller.location` names the room being left, because effects do not see each other. (The `this.destination` scope is legal because message scopes are selectors, as decided under the first open point below; the contract for `go` lists `this.destination` among its `messages`.)
 
 #### Alternatives considered
 
@@ -568,7 +572,7 @@ Here `caller.location` names the room being left, because effects do not see eac
 
 #### Open points
 
-1. **Message scopes as selectors.** Section 7.2 defines `Scope` as `"caller" | "caller.location" | "owner" | obj ID`. Mechanical prototypes need more: `give` must tell its recipient (`iobj`), and `go` must tell the destination room (`this.destination`). The proposal is to make a scope any selector that resolves to an object, which means the M2 contract types and the selector grammar of plan item B3 should allow it.
+1. **Message scopes as selectors. Decided (Dec 9, 2026).** Section 7.2 used to define `Scope` as `"caller" | "caller.location" | "owner" | obj ID`. Mechanical prototypes need more: `give` must tell its recipient (`iobj`), and `go` must tell the destination room (`this.destination`). A scope is now any selector that resolves to an object, for NL methods and mechanical rules alike. Section 7.2 changes `EffectContract.Messages` to a list of selectors, Section 7.3 defines who hears a message addressed to a given object, and the formal selector grammar of plan item B3 must include everything a scope can name. The old bare `"owner"` scope becomes the selector `this.owner`.
 2. **Command bindings.** The roots `dobj`, `iobj`, `prep`, and `args` depend on plan item B2, and `event` depends on defining each hook's payload (Section 4.3 names the hooks but not their payloads). `$name` depends on plan item B4. All of them are also selectors, so B3 should include them.
 3. **Fallbacks for NL methods.** Section 12.5 says that when a player's daily budget runs out, `routine` and `normal` actions "degrade to mechanical behavior," Section 15.4 mentions hooks' "mechanical fallbacks," and the `mechanical_only` switch of Section 14.4 assumes something mechanical runs in place of NL methods. But the `Method` type allows a rule *or* a body, never both, so an NL method has no mechanical fallback to degrade to. Options: (a) the fallback is the nearest ancestor's mechanical method of the same name, if there is one, and otherwise a terse refusal, which needs no schema change; or (b) NL methods gain an optional `Fallback *MechanicalRule`. Option (a) is suggested.
 4. **Calls from and into mechanical methods.** Version 1 forbids a rule from calling other methods, which keeps it a leaf. Whether rules should gain a `call` effect, or something like LambdaMOO's `pass()` (run the parent's version of this method after a child's own guards), is open. The reverse direction, an NL method whose contract calls a mechanical method, needs a decision in the M11 composition work: the orchestrator can evaluate a mechanical callee directly instead of inlining it, but its arguments may depend on what the NL caller decides, so it may have to run after the inference rather than before.
@@ -745,13 +749,17 @@ type EffectContract struct {
     Writes   []WriteRule // {Prop: selector, Type: JSON type, Range: optional}
     Moves    []MoveRule  // {Object: selector, To: []selector}
     Creates  []CreateRule// {Parent: selector, Max: int} -- rarely granted
-    Messages []Scope     // "caller" | "caller.location" | "owner" | obj ID
+    Messages []Selector  // Who may be addressed: any selector that resolves
+                         // to an object ("caller", "caller.location",
+                         // "iobj", "this.owner", "#412", ...). Section 7.3.
     Calls    []CallRule  // {Object, Method} other methods invocable (Section 8)
     Random   bool        // May the method consume server-supplied randomness?
 }
 ```
 
 **Selectors** are the small language binding contract slots to runtime objects: `this`, `caller`, `this.location`, `caller.location`, explicit IDs (`#412`), and property paths on those. There is intentionally **no wildcard over arbitrary objects** — a contract cannot say "write any property anywhere." The single escape hatch is wizard-owned contracts, which may use broader selectors; that is what implements infrastructure like the teleport system, and it is why wizard-owned methods deserve the scrutiny Section 13 gives them.
+
+The same selectors name **message scopes**. A contract's `Messages` list says which objects a method may address, and each entry is a selector, checked exactly like the selectors in `Writes` and `Moves`. There is no separate scope vocabulary: `this.owner` replaces the old bare `"owner"`, and a builder who wants a method to tell its own owner rather than the object's owner names that player's ID.
 
 **Ranges quantify discretion.** A method saying "if the caller is polite, offer a small discount" leaves the interpreter genuine latitude. `{"prop": "this.discount", "type": "number", "range": [0, 0.10]}` bounds that latitude to something a builder can reason about: the worst case is "the model was generous," not "the model invented a 900% discount." This is the mechanism by which a builder converts a vague prose intention into a bounded outcome, and Section 12.3 teaches it as a core skill.
 
@@ -777,6 +785,14 @@ Executing a method means producing this JSON, and nothing else:
   "reason": null
 }
 ```
+
+**Who hears a message.** A message's `scope` is a selector (Section 7.2), and the server resolves it to one object, X, against the same snapshot as the effects. Then:
+
+- If X has the `player` flag, the message goes to X alone. This is how `caller`, a `give` recipient (`iobj`), or `this.owner` hears something privately.
+- Otherwise, the message goes to every player whose location is X. For a room this is everyone present, which is the usual `caller.location` case; for a vehicle or any other object a player can be inside, it is everyone directly inside it. Players nested more deeply, such as one inside a box that is itself in the room, do not hear it, as with LambdaMOO's `announce`.
+- Players named in `exclude`, also selectors resolved against the same snapshot, are left out.
+
+A scope that does not resolve to a valid object (a path through `#-1`, say) is an error, handled like any other validator rejection (Section 7.4). The contract check of step 2 compares the resolved scope with the resolved entries of `Messages`, so an NL method may write either a selector such as `"iobj"` or the literal ID it resolves to. In the event log (Section 5), a player-addressed message is a recipient-scoped event and any other message is room-scoped with X as its `room`, which is what plan item B8's `recipient` column is for.
 
 `result` may also be `"refuse"` with a `reason` — the in-world "that doesn't work" outcome, which is a *successful* execution producing no effects, distinct from a protocol failure.
 
@@ -1296,7 +1312,7 @@ A genie is here, arms folded.
 
 8. **Failure semantics as a default.** Section 8.6 supports both all-or-nothing and narrate-around-it via `calls_may_fail`. Which should be the *default* is a game-design question as much as an engineering one, and the answer probably differs between infrastructure (all-or-nothing) and flavor (narrate around). Watch what builders actually write.
 
-9. **What exactly is a `MechanicalRule`?** Sections 4.3 and 7.4 lean heavily on mechanical methods, and the type appears in the `Rule *MechanicalRule` field on `Method` (Section 4.3), the JSON `rule` column of the `methods` table (Section 5), and `internal/world/mechanical.go` (Section 14.1), but the document never defines the type itself. Section 4.3 describes it only informally as "guard conditions over properties, plus a fixed effect list with template messages." Before mechanical methods can be implemented, the format needs a precise definition: the Go struct and its JSON serialization; the guard language (which property comparisons and boolean connectives are allowed, and how guards reference `this`, the actor, and command arguments); how the effect list maps onto the same effects document that NL inferences produce, so that one validation path covers both; how template messages are written and which variables they may use; and what happens when no guard matches. It also has to stay small enough that `validate.go` can check a rule against its method's `EffectContract` statically. **Recommendation: settle this before the implementation milestone that introduces mechanical methods, starting from what the shipped prototypes (`take`, `drop`, `give`, `look`, and the generic container's open/close/lock) actually need.** **Status (Nov 26, 2026):** Section 4.5 now contains a proposed definition, pending Fran's review. This item stays open until that proposal is approved or revised, and Section 4.5 ends with the sub-questions it leaves open.
+9. **What exactly is a `MechanicalRule`?** Sections 4.3 and 7.4 lean heavily on mechanical methods, and the type appears in the `Rule *MechanicalRule` field on `Method` (Section 4.3), the JSON `rule` column of the `methods` table (Section 5), and `internal/world/mechanical.go` (Section 14.1), but the document never defines the type itself. Section 4.3 describes it only informally as "guard conditions over properties, plus a fixed effect list with template messages." Before mechanical methods can be implemented, the format needs a precise definition: the Go struct and its JSON serialization; the guard language (which property comparisons and boolean connectives are allowed, and how guards reference `this`, the actor, and command arguments); how the effect list maps onto the same effects document that NL inferences produce, so that one validation path covers both; how template messages are written and which variables they may use; and what happens when no guard matches. It also has to stay small enough that `validate.go` can check a rule against its method's `EffectContract` statically. **Recommendation: settle this before the implementation milestone that introduces mechanical methods, starting from what the shipped prototypes (`take`, `drop`, `give`, `look`, and the generic container's open/close/lock) actually need.** **Status (Nov 26, 2026):** Section 4.5 now contains a proposed definition, pending Fran's review. This item stays open until that proposal is approved or revised, and Section 4.5 ends with the sub-questions it leaves open. **Dec 9, 2026:** open point 1 (message scopes as selectors) is decided; the other open points are still pending.
 
 10. **When a method is not executable, whose identity is checked against its owner?** The only rule about who may call a method is the comment on `Method.Perms` in Section 4.3: "x: callable by anyone; else owner/wizard only." When a method's `x` bit is clear, the engine must therefore compare some identity with the method's owner (or check that identity for wizardhood) before allowing the call, but the document never says whose identity that is. There are three plausible candidates, and they give different answers in ordinary situations:
 
