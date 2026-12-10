@@ -223,9 +223,15 @@ Property values are JSON, not prose with hidden meaning. This is what makes vali
 A **method** (LambdaMOO would say "verb") is the unit of behavior. There are two kinds, and choosing correctly between them is the single most important performance decision a builder makes.
 
 ```go
-// Method is either mechanical (Body == "" and Rule != nil) or natural-language
-// (Body != "" and Rule == nil). The engine executes the former directly; the
-// orchestrator sends the latter to the interpreter.
+// Method has one of three shapes:
+//   - mechanical: Body == "" and Rule != nil. The engine runs Rule directly.
+//   - natural-language: Body != "" and Rule == nil. The orchestrator sends
+//     Body to the interpreter.
+//   - natural-language with a fallback: Body != "" and Rule != nil. The
+//     orchestrator sends Body to the interpreter, and the engine runs Rule
+//     instead only when the inference cannot happen (see "Fallback rules"
+//     below).
+// Body == "" and Rule == nil is invalid.
 type Method struct {
     Name      string          // "rub", "open", "read", "on_enter", ...
     Signature Signature       // How commands bind: "this", "any in this",
@@ -233,10 +239,15 @@ type Method struct {
     Owner     PlayerID
     Perms     MethodPerms     // x: callable by anyone; else owner/wizard only.
 
-    Rule      *MechanicalRule // Non-nil for mechanical methods: guard
+    Rule      *MechanicalRule // The whole program of a mechanical method, or
+                              // the optional fallback of an NL method: guard
                               // conditions over properties plus a fixed effect
                               // list with template messages. Evaluated in Go.
                               // Section 4.5 proposes the exact format.
+    RuleFrom  int             // For a rule compiled from a body (see
+                              // "Compiling a body into a rule" below), the
+                              // method version whose body it came from.
+                              // 0 for a hand-written rule.
     Body      string          // Non-empty for NL methods: the prose program.
 
     Contract  EffectContract  // The machine-checkable envelope of allowed
@@ -261,6 +272,26 @@ Mechanical methods are not a compromise or an optimization of last resort — th
 
 **Natural-language methods** carry a prose body and are interpreted (Section 7). They exist for behavior that genuinely requires judgment: the genie's choice of how to grant a wish, the NPC's response to an unexpected question, the music box's selection of a song and the words describing it.
 
+**Fallback rules.** An NL method may also carry a mechanical rule as its *fallback*: a cheaper, plainer version of the same behavior that the engine runs when the inference cannot happen at all. A fallback is not a second chance at a failed method; it is the answer to "the interpreter is unavailable to this invocation." Concretely, the engine runs the fallback instead of the body when, and only when:
+
+- the invoking player's daily inference budget is exhausted and the method's care level is `routine` or `normal` (Section 12.5);
+- the operator's `mechanical_only` switch is on (Section 14.4);
+- the inference API is unreachable, returns an error, or times out; or
+- the interpreter is saturated and the invocation is a `routine` hook (Section 15.4).
+
+It does **not** run when the inference succeeded but its effects document was rejected by the validator (Section 7.4). That case keeps the fizzle and the diagnostic to the object's owner, because a fallback that quietly covered for a rejected document would hide a broken method from the one person who can fix it. A `refuse` result is a successful execution, not a failure, so it never triggers the fallback either. And `high`-care methods never fall back: they queue, as Section 12.5 says, because the outcome matters more than the latency.
+
+A fallback rule must satisfy the method's own `EffectContract`, and `@program` checks this at save time exactly as for a mechanical method (Section 4.5), so a fallback can never do anything the NL method was not already permitted to do. It typically does less: a lamp whose NL `rub` summons a genie in prose tailored to the room might fall back to a rule that makes the same state changes and says "Purple smoke pours from the lamp and a genie appears."
+
+When an NL method has no fallback of its own, the engine looks up the inheritance chain for the nearest ancestor's method of the same name that has a rule (either a mechanical method or another NL method's fallback) and runs that rule, with `this` still bound to the descendant and with that ancestor method's contract. If there is none, the player sees a terse refusal ("Nothing happens right now.") and no state changes.
+
+**Compiling a body into a rule.** Many NL methods turn out to be pure state logic with prose attached, and those are cheaper, faster, and more reliable as rules (Section 12.3). When a builder saves or edits an NL method, `@program` offers to *compile* it: one inference, charged to the builder's budget (Section 12.5), in which the Programmer (Section 11.1) translates the body into a `MechanicalRule` under the same contract. The result is one of two things, and the Programmer says which:
+
+- **A faithful replacement.** If the body never decides anything (every outcome is fully determined by state), the compiled rule reproduces it, and the builder can accept it as the method's whole program. The method becomes mechanical: its body is cleared, and the old body survives in the method's version history (which plan item B9 proposes adding).
+- **An approximate fallback.** If the body exercises judgment that no rule can capture, the compiled rule is a plainer version that makes the same kinds of state changes with fixed messages, and the builder can accept it as the method's fallback.
+
+Either way, the builder sees the rule in `@show` form, may run `@dryrun` with both the body and the rule on the same situations to compare their effects, and must accept it before it is saved, so a wrong compilation is never silent. The saved rule records in `RuleFrom` the method version whose body it was compiled from. When the builder later edits the body of a method that has a compiled fallback, `@program` notes that the fallback was compiled from the old body and offers to recompile it, keep it, or drop it; it never changes the fallback silently. Hand-written fallbacks (`RuleFrom` 0) get the same prompt when the body changes, worded as a reminder rather than an offer to recompile.
+
 A builder may override a mechanical method with an NL method on a child object when they genuinely want interpretive behavior — the usual inheritance rules apply. The reverse is also true and more commonly the right move: a builder whose NL method turns out to be pure state logic should be encouraged to mechanize it, and Section 11.1's Programmer agent proactively suggests exactly this.
 
 **Hook methods** are a signature variant rather than a third kind: they run on engine events rather than commands. `on_enter` (something arrived in my contents), `on_exit`, `on_hear` (a `say` happened in my location), `on_tick` (optional periodic hook, heavily rate-limited). Hooks are what make rooms and NPCs feel alive, and they are also the main consumer of inference, hence the filtering and batching of Section 15.2.
@@ -280,7 +311,7 @@ Because methods run with owner authority, caller identity is *not* the primary s
 
 **Status: Proposed (pending review).** This subsection answers Section 17 item 9 with a concrete definition of `MechanicalRule`. Nothing in it is decided until Fran approves it. It is written in the indicative mood ("the evaluator does X") because that is easier to read, but every rule below is a proposal, and the open points at the end name the parts that most need a decision. It refines the suggested default for item B1 of the implementation plan (`nl-moo-implementation-plan.md` in the `fpl9000/nl-moo` repository), chiefly by replacing "one guard plus an else branch" with an ordered list of guarded cases, and by requiring guards to produce booleans instead of relying on truthiness.
 
-**Decided so far:** open point 1, message scopes as selectors (Dec 9, 2026). The rest of this subsection remains a proposal.
+**Decided so far:** open point 1, message scopes as selectors, and open point 3, fallbacks for NL methods (both Dec 9, 2026). The rest of this subsection remains a proposal.
 
 #### What the format must do
 
@@ -467,7 +498,7 @@ Proposed values, all of which can be raised later without changing the format: a
 
 #### How the other `Method` fields apply
 
-`Contract` applies to mechanical methods exactly as to NL ones, as Section 4.3 already says. `Signature`, `Owner`, and `Perms` are unchanged. `Reads` is not needed to bound a prompt, because there is no prompt, so for a mechanical method it is computed from the rule at save time (the set of paths the rule reads) and stored for `@show` and the Programmer, replacing anything the builder supplied. `Care` and `Budget` have no effect, because a mechanical rule consumes no inference and, in version 1, cannot call other methods.
+`Contract` applies to mechanical methods exactly as to NL ones, as Section 4.3 already says. `Signature`, `Owner`, and `Perms` are unchanged. `Reads` is not needed to bound a prompt, because there is no prompt, so for a mechanical method it is computed from the rule at save time (the set of paths the rule reads) and stored for `@show` and the Programmer, replacing anything the builder supplied. `Care` and `Budget` have no effect, because a mechanical rule consumes no inference and, in version 1, cannot call other methods. When the rule is an NL method's fallback (Section 4.3), `Care` still decides whether the fallback may run at all, since `high`-care methods queue instead of falling back, and `Reads` keeps the builder's declaration rather than being recomputed from the rule, because it still bounds the body's prompt.
 
 #### Worked example: `take` on the generic thing (`#5`)
 
@@ -574,7 +605,7 @@ Here `caller.location` names the room being left, because effects do not see eac
 
 1. **Message scopes as selectors. Decided (Dec 9, 2026).** Section 7.2 used to define `Scope` as `"caller" | "caller.location" | "owner" | obj ID`. Mechanical prototypes need more: `give` must tell its recipient (`iobj`), and `go` must tell the destination room (`this.destination`). A scope is now any selector that resolves to an object, for NL methods and mechanical rules alike. Section 7.2 changes `EffectContract.Messages` to a list of selectors, Section 7.3 defines who hears a message addressed to a given object, and the formal selector grammar of plan item B3 must include everything a scope can name. The old bare `"owner"` scope becomes the selector `this.owner`.
 2. **Command bindings.** The roots `dobj`, `iobj`, `prep`, and `args` depend on plan item B2, and `event` depends on defining each hook's payload (Section 4.3 names the hooks but not their payloads). `$name` depends on plan item B4. All of them are also selectors, so B3 should include them.
-3. **Fallbacks for NL methods.** Section 12.5 says that when a player's daily budget runs out, `routine` and `normal` actions "degrade to mechanical behavior," Section 15.4 mentions hooks' "mechanical fallbacks," and the `mechanical_only` switch of Section 14.4 assumes something mechanical runs in place of NL methods. But the `Method` type allows a rule *or* a body, never both, so an NL method has no mechanical fallback to degrade to. Options: (a) the fallback is the nearest ancestor's mechanical method of the same name, if there is one, and otherwise a terse refusal, which needs no schema change; or (b) NL methods gain an optional `Fallback *MechanicalRule`. Option (a) is suggested.
+3. **Fallbacks for NL methods. Decided (Dec 9, 2026).** Section 12.5 says that when a player's daily budget runs out, `routine` and `normal` actions "degrade to mechanical behavior," Section 15.4 mentions hooks' "mechanical fallbacks," and the `mechanical_only` switch of Section 14.4 assumes something mechanical runs in place of NL methods, but the `Method` type allowed a rule *or* a body, never both. The decision: an NL method may carry an optional fallback rule in its `Rule` field, run only when the inference cannot happen; when it has none, the nearest ancestor's rule of the same name is used, and otherwise a terse refusal. `@program` can also compile a body into a rule with one inference, producing either a faithful replacement or an approximate fallback. Section 4.3 gives the details under "Fallback rules" and "Compiling a body into a rule."
 4. **Calls from and into mechanical methods.** Version 1 forbids a rule from calling other methods, which keeps it a leaf. Whether rules should gain a `call` effect, or something like LambdaMOO's `pass()` (run the parent's version of this method after a child's own guards), is open. The reverse direction, an NL method whose contract calls a mechanical method, needs a decision in the M11 composition work: the orchestrator can evaluate a mechanical callee directly instead of inlining it, but its arguments may depend on what the NL caller decides, so it may have to run after the inference rather than before.
 5. **Creating objects.** A `create` op is excluded until plan item B6 settles how effects documents create objects and refer to them before they have IDs. Dispensers and similar devices are good candidates for mechanical creation once it exists.
 6. **Articles, pronouns, and capitalization.** The examples write "the {this}" by hand and rely on first-letter capitalization. LambdaMOO had pronoun substitutions (`%s`, `%o`, `%p` and their capitalized forms) for "he/she/they" and possessives, and names like "Michelle" must not get "the" in front of them. Whether templates need pronoun and article helpers, and how they interact with player-chosen pronouns, is open.
@@ -621,7 +652,11 @@ CREATE TABLE methods (
   owner     INTEGER NOT NULL,
   perms     INTEGER NOT NULL,
   signature TEXT    NOT NULL,
-  rule      TEXT,                          -- JSON MechanicalRule, NULL if NL
+  rule      TEXT,                          -- JSON MechanicalRule: the whole
+                                           -- program if body is '', the
+                                           -- fallback if not; NULL if neither
+  rule_from INTEGER,                       -- version whose body a compiled
+                                           -- rule came from; NULL if hand-written
   body      TEXT    NOT NULL DEFAULT '',   -- the NL program, '' if mechanical
   contract  TEXT    NOT NULL,              -- JSON EffectContract
   care      TEXT    NOT NULL DEFAULT 'normal',
@@ -1019,7 +1054,7 @@ The Programmer considers your lamp.
    No contract violations. Save it?"
 ```
 
-The Programmer's job is precisely the three rules of Section 12.3 — name state explicitly, cover every branch, keep the contract tight — applied conversationally by something that has read the whole object. It drafts bodies, proposes contracts, runs the lint of Section 12.2, drives `@dryrun`, and pushes back on prose that will misfire.
+The Programmer's job is precisely the three rules of Section 12.3 — name state explicitly, cover every branch, keep the contract tight — applied conversationally by something that has read the whole object. It drafts bodies, proposes contracts, runs the lint of Section 12.2, drives `@dryrun`, and pushes back on prose that will misfire. It also compiles bodies into mechanical rules (Section 4.3): `mechanize` asks it to replace a body that never decides anything with an equivalent rule, and for a body that does decide things it offers to compile an approximate rule as the method's fallback.
 
 Crucially, it is *the same LLM* that will execute the method. A builder is not writing prose for a hypothetical reader; they are collaborating with the interpreter itself. When the Programmer says "this branch is ambiguous," it is reporting its own confusion, and that is worth more than any lint rule.
 
@@ -1090,7 +1125,7 @@ A fourth is worth teaching once a builder has been bitten: **if it never decides
 - **Object quota** (default 20, wizard-adjustable) bounds database growth per player, exactly as in LambdaMOO.
 - **Inference budget per invocation** (Section 8.5) bounds the cost of any single action.
 - **Hook rate limits** (default 6/minute per object, burst 3, plus a per-room cap) bound the ambient cost of a busy room.
-- **Per-player daily inference budget** bounds a player's total spend. On exhaustion, `routine` and `normal` actions degrade to mechanical behavior with a terse note, while `high`-care actions queue rather than downgrade — care is never traded for latency, because the whole point of `high` is that the outcome matters.
+- **Per-player daily inference budget** bounds a player's total spend. On exhaustion, `routine` and `normal` actions degrade to mechanical behavior with a terse note (the method's fallback rule, or the nearest ancestor's rule, or a refusal; Section 4.3), while `high`-care actions queue rather than downgrade — care is never traded for latency, because the whole point of `high` is that the outcome matters.
 - **Builder budget** is metered separately from play budget, so a long `@program` session doesn't cost someone their evening.
 
 Wizards see per-player and per-object cost in `@usage`, which is also the Curator's (Section 11.2) primary input.
@@ -1210,7 +1245,7 @@ type Validator interface {
 
 ### 14.4 Configuration
 
-`moosd.toml`: listen addresses and TLS; Anthropic API key; the per-care-level model map; default quotas, budgets, and rate limits; hook rate limits; parser stage-2 enable; retention windows; and a `mechanical_only` panic switch that disables all inference and runs the world on mechanical methods alone — the thing an operator reaches for when the API is down or the bill is alarming, and a world that still half-works with it flipped is a world with its layering right.
+`moosd.toml`: listen addresses and TLS; Anthropic API key; the per-care-level model map; default quotas, budgets, and rate limits; hook rate limits; parser stage-2 enable; retention windows; and a `mechanical_only` panic switch that disables all inference and runs the world on mechanical methods and NL methods' fallback rules alone (Section 4.3) — the thing an operator reaches for when the API is down or the bill is alarming, and a world that still half-works with it flipped is a world with its layering right.
 
 ---
 
@@ -1302,7 +1337,7 @@ A genie is here, arms folded.
 
 3. **How expressive should selectors get?** The selector language is deliberately tiny. Experience will show whether builders need quantified selectors ("any object in this container") and whether those can stay validatable — an unquantified contract is easy to check, and "for all X in C" is where checkability starts to erode. **Recommendation: start tiny; extend only against demonstrated need, and never past what `validate.go` can decide without an inference.**
 
-4. **Should mechanization be automatic?** The Programmer suggests mechanizing methods that never decide anything. It could go further: the Curator (Section 11.2) could notice that a given NL method has produced effects that a mechanical rule would reproduce exactly, over hundreds of executions, and propose a derived rule. This is JIT compilation for prose, and it is either an elegant fit for the architecture or a beautiful distraction. Unclear which.
+4. **Should mechanization be automatic?** The Programmer suggests mechanizing methods that never decide anything. It could go further: the Curator (Section 11.2) could notice that a given NL method has produced effects that a mechanical rule would reproduce exactly, over hundreds of executions, and propose a derived rule. This is JIT compilation for prose, and it is either an elegant fit for the architecture or a beautiful distraction. Unclear which. **Update (Dec 9, 2026):** the explicit, builder-initiated half of this is now designed: `@program` can compile a body into a rule with one inference, either as a replacement or as a fallback (Section 4.3). What remains open here is only whether the Curator should *propose* compilation on its own, based on observed executions.
 
 5. **What happens when the model changes?** Method bodies written against one model generation may interpret differently under the next, and a world is a long-lived artifact. The `executions` table is a regression corpus that writes itself: replaying stored (template, snapshot hash, method version) triples against a new model and diffing *effects* — never narration — gives a concrete upgrade-readiness signal. Whether that diff is actionable at scale, and what a builder should do when their lamp fails the diff, is unspecified. Pinning a model per world is the crude fallback.
 
@@ -1312,7 +1347,7 @@ A genie is here, arms folded.
 
 8. **Failure semantics as a default.** Section 8.6 supports both all-or-nothing and narrate-around-it via `calls_may_fail`. Which should be the *default* is a game-design question as much as an engineering one, and the answer probably differs between infrastructure (all-or-nothing) and flavor (narrate around). Watch what builders actually write.
 
-9. **What exactly is a `MechanicalRule`?** Sections 4.3 and 7.4 lean heavily on mechanical methods, and the type appears in the `Rule *MechanicalRule` field on `Method` (Section 4.3), the JSON `rule` column of the `methods` table (Section 5), and `internal/world/mechanical.go` (Section 14.1), but the document never defines the type itself. Section 4.3 describes it only informally as "guard conditions over properties, plus a fixed effect list with template messages." Before mechanical methods can be implemented, the format needs a precise definition: the Go struct and its JSON serialization; the guard language (which property comparisons and boolean connectives are allowed, and how guards reference `this`, the actor, and command arguments); how the effect list maps onto the same effects document that NL inferences produce, so that one validation path covers both; how template messages are written and which variables they may use; and what happens when no guard matches. It also has to stay small enough that `validate.go` can check a rule against its method's `EffectContract` statically. **Recommendation: settle this before the implementation milestone that introduces mechanical methods, starting from what the shipped prototypes (`take`, `drop`, `give`, `look`, and the generic container's open/close/lock) actually need.** **Status (Nov 26, 2026):** Section 4.5 now contains a proposed definition, pending Fran's review. This item stays open until that proposal is approved or revised, and Section 4.5 ends with the sub-questions it leaves open. **Dec 9, 2026:** open point 1 (message scopes as selectors) is decided; the other open points are still pending.
+9. **What exactly is a `MechanicalRule`?** Sections 4.3 and 7.4 lean heavily on mechanical methods, and the type appears in the `Rule *MechanicalRule` field on `Method` (Section 4.3), the JSON `rule` column of the `methods` table (Section 5), and `internal/world/mechanical.go` (Section 14.1), but the document never defines the type itself. Section 4.3 describes it only informally as "guard conditions over properties, plus a fixed effect list with template messages." Before mechanical methods can be implemented, the format needs a precise definition: the Go struct and its JSON serialization; the guard language (which property comparisons and boolean connectives are allowed, and how guards reference `this`, the actor, and command arguments); how the effect list maps onto the same effects document that NL inferences produce, so that one validation path covers both; how template messages are written and which variables they may use; and what happens when no guard matches. It also has to stay small enough that `validate.go` can check a rule against its method's `EffectContract` statically. **Recommendation: settle this before the implementation milestone that introduces mechanical methods, starting from what the shipped prototypes (`take`, `drop`, `give`, `look`, and the generic container's open/close/lock) actually need.** **Status (Nov 26, 2026):** Section 4.5 now contains a proposed definition, pending Fran's review. This item stays open until that proposal is approved or revised, and Section 4.5 ends with the sub-questions it leaves open. **Dec 9, 2026:** open point 1 (message scopes as selectors) is decided, and so is open point 3 (fallbacks for NL methods); the other open points are still pending.
 
 10. **When a method is not executable, whose identity is checked against its owner?** The only rule about who may call a method is the comment on `Method.Perms` in Section 4.3: "x: callable by anyone; else owner/wizard only." When a method's `x` bit is clear, the engine must therefore compare some identity with the method's owner (or check that identity for wizardhood) before allowing the call, but the document never says whose identity that is. There are three plausible candidates, and they give different answers in ordinary situations:
 
