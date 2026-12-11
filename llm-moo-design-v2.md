@@ -556,7 +556,7 @@ The method is defined on `#5` with a signature binding `take <this>` (the exact 
 }
 ```
 
-Its rule tries three refusals in order, then succeeds. (The limit of ten carried objects is only an illustration of a guard that reads state other than `this`.)
+Its rule tries four refusals in order, then succeeds. (The limit of ten carried objects is only an illustration of a guard that reads state other than `this`.) The second case refuses an object that is neither carried nor lying in the caller's room, the same reach the parser uses (Section 9.1). The parser already checks this when it runs, so the guard is defense in depth: it keeps `take` correct when another method calls it on an object the caller cannot reach, and it means that a mistake in the parser's timing can never let one player take an object out of another player's hands.
 
 ```json
 {
@@ -565,6 +565,9 @@ Its rule tries three refusals in order, then succeeds. (The limit of ten carried
     { "when": "this.location == caller",
       "result": "refuse",
       "messages": [ { "scope": "caller", "text": "You already have the {this}." } ] },
+    { "when": "this.location != caller.location",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "The {this} isn't here." } ] },
     { "when": "len(caller.contents) >= 10",
       "result": "refuse",
       "messages": [ { "scope": "caller", "text": "Your hands are full." } ] },
@@ -1046,7 +1049,9 @@ emote <text> / : <text>         emote grins
 
 Object names resolve against the player's inventory and their room's contents, with LambdaMOO's `aliases` matching and its disambiguation prompt (*"Which chest do you mean, the oak chest or the pine chest?"*). This handles the overwhelming majority of input, and it handles it in microseconds.
 
-**Stage 2: LLM fallback, only on a miss.** If the grammar fails, one `routine`-tier inference is given the raw line, the visible objects with their IDs and available verbs, and asked to emit a resolved action or an "I don't understand" — *"pick up the brass thing next to the couch and give it a rub"* becomes `invoke(#1023, "rub")`. On success, the parse is echoed for confirmation the first few times a player triggers it, so the mapping from prose to verb is learnable rather than magical.
+**When names are matched.** Matching happens on the world-writer goroutine (Section 6), in the same step that starts the method, with no write in between. A command therefore sees the world as it is when it runs, not as it was when it was typed, which is what LambdaMOO's single-threaded interpreter gave for free. If two players in the same room type `take lamp` at nearly the same moment, the first command's `take` commits, and the second command's matching then finds no lamp in its player's reach and prints LambdaMOO's *"I see no lamp here."* without invoking anything. Matching the name earlier, on the player's session goroutine, would not be safe: both commands could resolve to the same lamp, and the second `take` would then run against a world in which the lamp is already in the first player's hands. A disambiguation prompt does not change this: the player's answer is matched again on the writer goroutine when the command finally runs. For a method that needs an inference, matching only starts the execution; everything the inference reads afterwards is protected by the freshness check of Section 6.
+
+**Stage 2: LLM fallback, only on a miss.** If the grammar fails, one `routine`-tier inference is given the raw line, the visible objects with their IDs and available verbs, and asked to emit a resolved action or an "I don't understand" — *"pick up the brass thing next to the couch and give it a rub"* becomes `invoke(#1023, "rub")`. Because the inference works from a snapshot, the resolved action is checked on the writer goroutine before it runs: every object it names must still be within the player's reach, and if one is not, the player is told it is no longer there and nothing is invoked. On success, the parse is echoed for confirmation the first few times a player triggers it, so the mapping from prose to verb is learnable rather than magical.
 
 This ordering matters for a reason beyond cost: making `take lamp` cost an inference would burn money on the exact actions Section 4.3 worked to make free, and would make the world feel wrong to anyone whose fingers remember what `take lamp` used to cost. The grammar is not a fallback for the LLM; the LLM is a fallback for the grammar.
 
