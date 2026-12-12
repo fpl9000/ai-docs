@@ -216,7 +216,7 @@ type Property struct {
 
 Property values are JSON, not prose with hidden meaning. This is what makes validation possible: when a method proposes `set #1023.lit = true`, the server checks the type against the property's existing type, applies the permission bits, and enforces the declared schema — none of which is possible if state hides inside prose. Prose belongs in *description-like* properties (`description`, `smell`, `read_text`), which are simply string-valued properties that happen to be shown to players.
 
-**Built-in properties** exist on every object and are engine-maintained or engine-validated: `name`, `aliases`, `description`, and for players `home` (where they return when disconnected) and `quota` (Section 12.5).
+**Built-in properties** exist on every object and are engine-maintained or engine-validated: `name`, `aliases`, `description`, the text properties `proper`, `plural`, `article`, and `pronouns` that say how the object's name and pronouns are rendered in messages (Section 4.5, Templates), and for players `home` (where they return when disconnected) and `quota` (Section 12.5).
 
 ### 4.3 Methods
 
@@ -319,7 +319,7 @@ Because methods run with owner authority, caller identity is *not* the primary s
 
 **Status: Proposed (pending review).** This subsection answers Section 17 item 9 with a concrete definition of `MechanicalRule`. Nothing in it is decided until Fran approves it. It is written in the indicative mood ("the evaluator does X") because that is easier to read, but every rule below is a proposal, and the open points at the end name the parts that most need a decision. It refines the suggested default for item B1 of the implementation plan (`nl-moo-implementation-plan.md` in the `fpl9000/nl-moo` repository), chiefly by replacing "one guard plus an else branch" with an ordered list of guarded cases, and by requiring guards to produce booleans instead of relying on truthiness.
 
-**Decided so far:** open point 1, message scopes as selectors; open point 3, fallbacks for NL methods; open point 4, calls; open point 8, where failures are logged (all Dec 9, 2026); and call sequencing, which revised open point 4 (Dec 10, 2026). The rest of this subsection remains a proposal.
+**Decided so far:** open point 1, message scopes as selectors; open point 3, fallbacks for NL methods; open point 4, calls; open point 8, where failures are logged (all Dec 9, 2026); call sequencing, which revised open point 4 (Dec 10, 2026); and open point 6, articles, pronouns, and capitalization (Dec 12, 2026). The rest of this subsection remains a proposal.
 
 #### What the format must do
 
@@ -406,7 +406,9 @@ type MessageTmpl struct {
                                                   // Contract.Messages.
     Text    Template   `json:"text"`              // Text with {expr} placeholders.
     Exclude []Selector `json:"exclude,omitempty"` // e.g. ["caller"] for text written
-                                                  // in the third person.
+                                                  // in the third person. Rarely
+                                                  // needed when the text uses
+                                                  // you() (see Templates).
 }
 
 type Expr string     // Source text of a guard or value expression (grammar below).
@@ -443,7 +445,7 @@ literal  = number | string | "true" | "false" | "null"
 objid    = "#" [ "-" ] digit { digit } ;
 ```
 
-`number` is a JSON number (it may be negative; there is no unary minus operator), `string` is a JSON string literal in double quotes with JSON's escapes, and `name` is a letter or underscore followed by letters, digits, or underscores. Comparisons do not chain: `a < b < c` is a syntax error rather than a surprise. `&&` and `||` short-circuit, which matters because it lets a guard test that something exists before reading from it (`valid(dobj) && dobj.open`).
+`number` is a JSON number (it may be negative; there is no unary minus operator), `string` is a JSON string literal in double quotes with JSON's escapes, or the same in single quotes, where a single quote is escaped as `\'` and a double quote needs no escape. Single quotes exist because expressions and templates are themselves stored inside JSON strings, where every double quote needs a backslash: `\"take\"` is easy to get wrong and `'take'` is not. `name` is a letter or underscore followed by letters, digits, or underscores. Comparisons do not chain: `a < b < c` is a syntax error rather than a surprise. `&&` and `||` short-circuit, which matters because it lets a guard test that something exists before reading from it (`valid(dobj) && dobj.open`).
 
 **Roots.** `this` is the object the command was invoked on (as in LambdaMOO, this is the object the method was *found through*, which may be a descendant of the object that defines it), and `caller` is the player or object that invoked it, matching the design's existing use of these words in selectors. `dobj`, `iobj`, and `prep` are the command's direct object, indirect object, and preposition, and `args` is a map of named string arguments; their exact meaning depends on plan item B2 (method signatures), so these names are provisional. A missing direct or indirect object is `#-1`. `event` is the payload of the engine event that triggered a hook method (Section 4.3), such as the object that arrived for `on_enter`; it is `null` for command methods. `#412` is a literal object reference, and `$container` is the object named by `#0.container`, which depends on plan item B4. `result` is bound only inside the `then` branches of a call (see Calls below), where it is a map whose key `status` is `"ok"` or `"refuse"` and whose key `reason` is the callee's reason, or null.
 
@@ -470,7 +472,7 @@ objid    = "#" [ "-" ] digit { digit } ;
 | `has_flag(x, "f")` | boolean | Tests an object flag (Section 4.1): `"player"`, `"room"`, `"exit"`, `"wizard"`, `"fertile"`, `"frozen"`, `"vehicle"`. |
 | `inside(x, y)` | boolean | True if `x` is `y` or is contained in `y` at any depth. Walks `x`'s location chain, which the containment-tree invariant (Section 6) guarantees is finite; capped at 64 hops as a defense, with an error beyond that. |
 | `len(x)` | number | Length of a list, or of a string in characters. |
-| `names(list)` | string | A list of objects rendered as English: their names joined as `"lamp"`, `"lamp and chest"`, or `"lamp, chest and couch"`, and `"nothing"` for an empty list. |
+| `names(list)` | string | A list of objects rendered as English, each in its indefinite form (`a()`, under Templates below): `"a lamp"`, `"a lamp and some coins"`, or `"a lamp, an oak chest and Michelle"`, and `"nothing"` for an empty list. |
 | `without(list, x)` | list | The list with every element equal to `x` removed, typically to leave the caller out of a room's contents. |
 | `with_flag(list, "f")` / `without_flag(list, "f")` | list | The objects in the list that have (or lack) a flag, for example the exits or the players in a room. |
 | `min(a, b)` / `max(a, b)` | number | For clamping a computed value into a property's range. |
@@ -480,7 +482,40 @@ Every function costs time proportional to its list argument at most, so the cost
 
 #### Templates
 
-A message's `text` is literal text with placeholders of the form `{expr}`, where `expr` is any expression in the language above. `{{` and `}}` produce literal braces. A placeholder renders its value as follows: a string as itself; a number in its shortest form, with no decimal point for whole numbers; a boolean as `true` or `false`; null as `nothing`; an object reference as the object's `name`; and a list of objects as `names()` would render it. Rendering a map, or a list containing anything other than objects, is an error. After rendering, the first letter of the message is capitalized, so `"{this} won't budge."` reads correctly at the start of a sentence.
+A message's `text` is literal text with placeholders of the form `{expr}`, where `expr` is any expression in the language above or a call of one of the text functions below. `{{` and `}}` produce literal braces. A placeholder renders its value as follows: a string as itself; a number in its shortest form, with no decimal point for whole numbers; a boolean as `true` or `false`; null as `nothing`; an object reference as `the()` would render it, so `{this}` gives "the brass lamp" for a thing and "Michelle" for a player; and a list of objects as `names()` would render it. Rendering a map, or a list containing anything other than objects, is an error. A template that wants an object's bare name, such as an exit's direction, reads it with a path: `{this.name}`.
+
+The rest of this part was decided on Dec 12, 2026 (open point 6). It keeps LambdaMOO's central idea, that each object carries its own pronoun forms, and fixes the gaps in LambdaMOO's `%` substitutions: they had no articles and no verb agreement, they capitalized names, and they were a second notation beside the expression language that templates already have.
+
+**Text properties.** How an object's name and pronouns are rendered comes from four built-in properties (Section 4.2) that every object has, so a lamp and a pair of boots are rendered correctly as well as players. The first three follow Inform 7's properties of the same purpose:
+
+- `proper` (boolean): the name is a proper name, so it never takes an article. False on `#1`, the root object, and true on `#7`, the generic player, so every player inherits it.
+- `plural` (boolean): the name is plural ("boots", "coins"). This makes the indefinite article "some" and makes verbs agree in the plural. False by default.
+- `article` (string or null): the indefinite article, overriding the default. The default is "a" or "an", chosen by whether the name starts with a vowel letter, or "some" for a plural name. Spelling is a poor guide to sound ("an hour", "a unicorn"), so `article` can be set to "an", "a", "some", or "" (no article, for a mass noun such as "water"). The definite article is always "the".
+- `pronouns` (map or null): the object's pronoun set, a map with the string keys `subj`, `obj`, `poss`, `possp`, and `refl` (for example "she", "her", "her", "hers", and "herself") and the boolean `plural_verbs`, which is true for a set such as singular they that takes plural verb forms ("they take"). Null, the default, means the server derives a set: they/them, with `plural_verbs`, for players and for plural things, and it/its for anything else. Players choose their own with `@pronouns` (Section 9.3), which accepts presets (`he/him`, `she/her`, `they/them`, `it/its`, and Spivak's `e/em`) or any custom set of five forms, so neopronouns need no server change. There is no separate gender property, because what a template needs is the forms themselves.
+
+**Text functions.** These are valid only in templates, never in guards or in `set_prop` values, because some of them depend on who is reading the message:
+
+| Function | Renders as | Notes |
+|---|---|---|
+| `the(x)` | "the brass lamp", "Michelle" | The definite form: the name alone if `x.proper` is true, otherwise "the" and the name. |
+| `a(x)` | "a brass lamp", "an apple", "some boots", "Michelle" | The indefinite form, from `proper`, `plural`, and `article` as above. |
+| `subj(x)`, `obj(x)`, `poss(x)`, `possp(x)`, `refl(x)` | "she", "her", "her", "hers", "herself" | The forms of `x`'s pronoun set. |
+| `you(x)` | "you", "Fran" | "you" for the reader who is `x`, and `the(x)` for everyone else. |
+| `your(x)` | "your", "Fran's", "the robot's" | "your" for the reader who is `x`, and for everyone else the possessive of `the(x)`: "'s" added, or only "'" for a plural name ending in "s" ("the boots'"). |
+| `yourself(x)` | "yourself", "herself" | "yourself" for the reader who is `x`, and `refl(x)` for everyone else. |
+| `conj(x, v)`, `conj(x, v, s)` | "take", "takes" | The verb `v`, written in its plural form ("take", "are", "have"), made to agree with `x` as described next. |
+
+**Verb agreement.** `conj` agrees with the form in which `x` was most recently rendered earlier in the same message. After "you" it gives the plural form, which in English is always the second-person form ("you take", "you are"). After a pronoun it gives the plural form if the set has `plural_verbs` ("they take", "she takes"). After a name, or when `x` has not been rendered yet, it gives the plural form if `x.plural` is true ("the boots are", "Alex takes"). Singular they is why agreement has to follow the rendered form: "Alex takes the lamp and they smile" needs both forms for the same player. The singular form is made from `v` by the ordinary English spelling rules ("takes", "pushes", "carries"), with a small table for "are" → "is", "have" → "has", "do" → "does", and "go" → "goes". A verb the rules get wrong, such as the past tense "were", takes its singular form as a third argument: `conj(this, 'were', 'was')`.
+
+**One message, rendered for each reader.** A template that uses `you`, `your`, or `yourself` is rendered once for each object those functions name that hears the message, and once more for everyone else. So the single message
+
+```json
+{ "scope": "caller.location", "text": "{you(caller)} {conj(caller, 'take')} {this}." }
+```
+
+shows Fran "You take the brass lamp." and everyone else in the room "Fran takes the brass lamp." This idea comes from the actor-stance functions of Evennia, a Python MUD framework. It replaces the pair of messages that LambdaMOO builders wrote by hand, one in the second person for the caller and one in the third person with `"exclude": ["caller"]`, which could drift apart when one was edited and the other was not. A message about two people works the same way: `"{you(caller)} {conj(caller, 'give')} {this} to {you(iobj)}."` reads "You give the brass lamp to Michelle." to Fran, "Fran gives the brass lamp to you." to Michelle, and "Fran gives the brass lamp to Michelle." to everyone else. A template may name at most four distinct objects with these functions. Paired messages with `exclude` remain legal for text that differs in more than its grammar. The effects document records each reader's version in the message's `personal` field (Section 7.3).
+
+**Capitalization.** After rendering, the first letter of the message, and the first letter after each ".", "!", or "?" that is followed by a space, is capitalized, so `"{this} won't budge."` reads "The brass lamp won't budge." The exception is that the renderer never changes a letter that came from an object's name: a name always appears exactly as its owner wrote it. LambdaMOO's `%N` capitalized names, so a player named "yduJ" read as "YduJ" at the start of every sentence; here "yduJ takes the brass lamp." stays as written. Capitals at the start of a sentence therefore come only from literal text, articles, pronouns, and "you". A template that starts with a bare name that is not proper, such as `{this.name}`, starts in lower case, which is why the examples use `{this}`.
 
 Values interpolated into a template frequently come from players (object names, for instance), so the renderer strips control characters from them before they reach the session layer, which keeps a player-chosen name from carrying terminal escape sequences into other players' screens.
 
@@ -522,6 +557,7 @@ When `@program` (or the bootstrap loader) saves a mechanical method, it parses t
 
 - The JSON is well-formed, has no unknown fields, and stays within the size limits below.
 - Every expression and template parses, names only known roots and functions, and passes each function the right number of arguments.
+- The text functions of Templates appear only in templates, and no template names more than four distinct objects with `you`, `your`, and `yourself`, comparing their arguments as source text.
 - Every `move` effect matches a `MoveRule` of the contract: some rule's `object` equals the effect's `obj` and that rule's `to` list contains the effect's `to`, compared as selectors after normalizing whitespace.
 - Every `set_prop` effect matches a `WriteRule`, whose `prop` must equal the effect's `obj` and `prop` joined with a dot (for example `this.open`). If the value is a literal, its JSON type must match the rule's type and lie within its range; if the value is computed and its type is evident from the expression (a comparison is boolean, an arithmetic result is a number, a string literal is a string), that type must match too. Values whose type cannot be known until runtime are checked at runtime.
 - Every message's `scope` appears in the contract's `Messages` list, compared as selectors after normalizing whitespace, exactly as for `move` targets. The entries of `exclude` are selectors too, but they only narrow who hears a message, so the contract does not list them.
@@ -564,35 +600,33 @@ Its rule tries four refusals in order, then succeeds. (The limit of ten carried 
   "cases": [
     { "when": "this.location == caller",
       "result": "refuse",
-      "messages": [ { "scope": "caller", "text": "You already have the {this}." } ] },
+      "messages": [ { "scope": "caller", "text": "You already have {this}." } ] },
     { "when": "this.location != caller.location",
       "result": "refuse",
-      "messages": [ { "scope": "caller", "text": "The {this} isn't here." } ] },
+      "messages": [ { "scope": "caller", "text": "{this} {conj(this, 'are')} not here." } ] },
     { "when": "len(caller.contents) >= 10",
       "result": "refuse",
       "messages": [ { "scope": "caller", "text": "Your hands are full." } ] },
     { "when": "!this.takeable",
       "result": "refuse",
-      "messages": [ { "scope": "caller", "text": "The {this} won't budge." } ] }
+      "messages": [ { "scope": "caller", "text": "{this} won't budge." } ] }
   ],
   "else": {
     "result": "ok",
     "effects":  [ { "op": "move", "obj": "this", "to": "caller" } ],
-    "messages": [ { "scope": "caller", "text": "You take the {this}." },
-                  { "scope": "caller.location", "text": "{caller} takes the {this}.",
-                    "exclude": ["caller"] } ]
+    "messages": [ { "scope": "caller.location",
+                    "text": "{you(caller)} {conj(caller, 'take')} {this}." } ]
   }
 }
 ```
 
-(`takeable` is a boolean property the bootstrap database would define on `#5`, defaulting to true, so that builders can make fixtures by setting it false.) The save-time check passes: the single `move` matches the contract's `MoveRule`, and both message scopes are in `messages`. When Fran (`#88`), standing in `#77`, types `take lamp`, the parser resolves it to `invoke(#1023, "take")`, no guard is true, and the evaluator emits:
+(`takeable` is a boolean property the bootstrap database would define on `#5`, defaulting to true, so that builders can make fixtures by setting it false.) Because `{this}` renders with its article and `conj` follows `plural`, the same rule reads "The brass lamp is not here." for the lamp and "The boots are not here." for a pair of boots. The save-time check passes: the single `move` matches the contract's `MoveRule`, and both message scopes are in `messages`. When Fran (`#88`), standing in `#77`, types `take lamp`, the parser resolves it to `invoke(#1023, "take")`, no guard is true, and the evaluator emits:
 
 ```json
 {
   "effects":  [ { "op": "move", "obj": "#1023", "to": "#88" } ],
-  "messages": [ { "scope": "caller", "text": "You take the brass lamp." },
-                { "scope": "caller.location", "text": "Fran takes the brass lamp.",
-                  "exclude": ["caller"] } ],
+  "messages": [ { "scope": "caller.location", "text": "Fran takes the brass lamp.",
+                  "personal": { "#88": "You take the brass lamp." } } ],
   "result": "ok",
   "reason": null
 }
@@ -608,18 +642,17 @@ That is indistinguishable in form from what the interpreter would have returned 
   "cases": [
     { "when": "this.open",
       "result": "refuse",
-      "messages": [ { "scope": "caller", "text": "The {this} is already open." } ] },
+      "messages": [ { "scope": "caller", "text": "{this} {conj(this, 'are')} already open." } ] },
     { "when": "this.locked",
       "result": "refuse",
-      "messages": [ { "scope": "caller", "text": "The {this} is locked." } ] }
+      "messages": [ { "scope": "caller", "text": "{this} {conj(this, 'are')} locked." } ] }
   ],
   "else": {
     "result": "ok",
     "effects":  [ { "op": "set_prop", "obj": "this", "prop": "open", "value": true } ],
-    "messages": [ { "scope": "caller",
-                    "text": "You open the {this}. Inside you see {names(this.contents)}." },
-                  { "scope": "caller.location", "text": "{caller} opens the {this}.",
-                    "exclude": ["caller"] } ]
+    "messages": [ { "scope": "caller.location",
+                    "text": "{you(caller)} {conj(caller, 'open')} {this}." },
+                  { "scope": "caller", "text": "Inside you see {names(this.contents)}." } ]
   }
 }
 ```
@@ -632,12 +665,12 @@ A short third case shows why evaluating against the pre-effect state is the conv
 { "v": 1, "cases": [],
   "else": { "result": "ok",
     "effects":  [ { "op": "move", "obj": "caller", "to": "this.destination" } ],
-    "messages": [ { "scope": "caller.location", "text": "{caller} leaves {this}.",
+    "messages": [ { "scope": "caller.location", "text": "{caller} leaves {this.name}.",
                     "exclude": ["caller"] },
                   { "scope": "this.destination", "text": "{caller} arrives." } ] } }
 ```
 
-Here `caller.location` names the room being left, because plain effects between sequence points do not see each other (see Evaluation). (The `this.destination` scope is legal because message scopes are selectors, as decided under the first open point below; the contract for `go` lists `this.destination` among its `messages`.)
+Here `caller.location` names the room being left, because plain effects between sequence points do not see each other (see Evaluation). The template reads the exit's bare name with `{this.name}`, giving "Fran leaves north.", because `{this}` would add an article and give "Fran leaves the north." (The `this.destination` scope is legal because message scopes are selectors, as decided under the first open point below; the contract for `go` lists `this.destination` among its `messages`.)
 
 #### Alternatives considered
 
@@ -647,6 +680,8 @@ Here `caller.location` names the room being left, because plain effects between 
 - **Expressions as JSON trees** (in the style of JsonLogic, where `a == b` is written `{"==": [a, b]}`). This needs no parser and is trivial for a model to emit, but it is hard for people to read and write, and `@show` would have to render it back to infix form anyway. Storing source text costs one small parser and keeps the stored form, the `@show` form, and the hand-written form identical.
 - **A single guard with an else branch** (plan item B1's default). Replaced by ordered cases so that each failure gets its own message, as explained above.
 - **Truthiness in guards** (also in B1's default). Replaced by strict booleans, as explained under Operators.
+- **LambdaMOO's `%` substitutions, copied unchanged.** Rejected: they have no articles and no verb agreement ("%s takes" gives "they takes"), they capitalize names, and they would be a second notation beside the expression language that templates already have. The text functions of Templates keep their central idea, pronoun forms stored on each object.
+- **A `gender` property with a built-in table of pronoun sets**, as LambdaMOO's `$gender_utils` had. Rejected: the forms themselves are what templates need, and storing them directly makes any set, neopronouns included, work with no table to maintain.
 - **Fully sequential effect semantics**, where every effect sees the ones before it. Rejected for plain effects: it would make a rule's outcome depend on the order of `set_prop` and `move` entries that a reader expects to happen together. Calls are the exception, because a call must see what came before it to behave like a call on a stack, so a call is a sequence point and nothing else is (decided Dec 10, 2026; Section 8.6). NL effects documents follow the same rule.
 
 #### Open points
@@ -656,7 +691,7 @@ Here `caller.location` names the room being left, because plain effects between 
 3. **Fallbacks for NL methods. Decided (Dec 9, 2026).** Section 12.5 says that when a player's daily budget runs out, `routine` and `normal` actions "degrade to mechanical behavior," Section 15.4 mentions hooks' "mechanical fallbacks," and the `mechanical_only` switch of Section 14.4 assumes something mechanical runs in place of NL methods, but the `Method` type allowed a rule *or* a body, never both. The decision: an NL method may carry an optional fallback rule in its `Rule` field, run only when the inference cannot happen; when it has none, the nearest ancestor's rule of the same name is used, and otherwise a terse refusal. `@program` can also compile a body into a rule with one inference, producing either a faithful replacement or an approximate fallback. Section 4.3 gives the details under "Fallback rules" and "Compiling a body into a rule."
 4. **Calls from and into mechanical methods. Decided (Dec 9, 2026).** Both kinds of method share one interface (Section 4.3), so either kind may call either kind. Rules gain a `call` effect, checked against `Calls` like any other effect (see Calls above). When an NL method calls a mechanical one, the model calls it as a tool during the inference, so the caller sees what it did (Section 8.4). A rule that reaches an NL method loses its speed and its freedom from conflicts, and `@program` warns about it. A fallback rule may not reach an NL method. LambdaMOO's `pass()` is deferred until a prototype needs it. **Revised Dec 10, 2026:** calls now behave as on a call stack in both directions, so a rule can branch on what its callee did through the `call` effect's `then` branches (see Calls above, and Section 8.6).
 5. **Creating objects.** A `create` op is excluded until plan item B6 settles how effects documents create objects and refer to them before they have IDs. Dispensers and similar devices are good candidates for mechanical creation once it exists.
-6. **Articles, pronouns, and capitalization.** The examples write "the {this}" by hand and rely on first-letter capitalization. LambdaMOO had pronoun substitutions (`%s`, `%o`, `%p` and their capitalized forms) for "he/she/they" and possessives, and names like "Michelle" must not get "the" in front of them. Whether templates need pronoun and article helpers, and how they interact with player-chosen pronouns, is open.
+6. **Articles, pronouns, and capitalization. Decided (Dec 12, 2026).** The examples used to write "the {this}" by hand and rely on first-letter capitalization, and the obvious precedent was LambdaMOO's pronoun substitutions (`%s`, `%o`, `%p` and their capitalized forms). The decision keeps LambdaMOO's central idea, that each object carries its own pronoun forms so that any set works without server changes, and improves on it in five ways. Templates get text functions (`the`, `a`, the pronoun forms, and `conj` for verb agreement, including singular they) in place of `%` codes. Every object has the text properties `proper`, `plural`, `article`, and `pronouns`, after Inform 7, so a player's name never gets "the" and "some boots" comes out right, and a placeholder for an object renders with its article by default. The renderer never changes the case of a name, so "yduJ" stays "yduJ". After Evennia, one message can be rendered in the second person for the actor and in the third person for everyone else. And NL methods see the same text properties in their snapshots. See Templates above, and Sections 7.3, 7.7, 9.3, and 10.
 7. **Overlap with event descriptions.** Section 10 says movement produces templated event prose such as "Fran arrives from the north." If the engine narrates moves itself, rules like `go` should not narrate them a second time. Which layer owns movement prose needs deciding before the prototypes are written.
 8. **Where failures are logged. Decided (Dec 9, 2026).** Because both kinds share one interface, both log every execution to the `executions` table (Section 5), with `model = 'mechanical'` for a rule. The columns that assume an inference (`snapshot_ref`, `prompt_tmpl`, and the token counts) are null for mechanical rows, and `raw_output` holds the effects document the rule produced or the evaluation error. The retention policy of Section 5 applies unchanged, so frequent successful mechanical rows age out like routine committed ones, while errors and rejections are kept where the builder and the Curator (Section 11.2) can find them.
 9. **Limits and the random-draw feature.** The limits above are guesses, and `Draws` could be deferred entirely if no shipped prototype needs chance; it is included because Section 7.6 makes randomness a server property and a mechanical "cursed coin" is a natural example.
@@ -887,6 +922,10 @@ Executing a method means producing this JSON, and nothing else:
 
 A scope that does not resolve to a valid object (a path through `#-1`, say) is an error, handled like any other validator rejection (Section 7.4). The contract check of step 2 compares the resolved scope with the resolved entries of `Messages`, so an NL method may write either a selector such as `"iobj"` or the literal ID it resolves to. In the event log (Section 5), a player-addressed message is a recipient-scoped event and any other message is room-scoped with X as its `room`, which is what plan item B8's `recipient` column is for.
 
+**Text for one reader.** A message may carry `personal`, a map from an object ID to the text that object reads instead of `text`, as in `{ "scope": "caller.location", "text": "Fran takes the brass lamp.", "personal": { "#88": "You take the brass lamp." } }`. A rule produces it from templates that use `you()` (Section 4.5, Templates), and an NL method may write it too, which spares it the pair of messages joined by `exclude`. Every key must be a player who hears the message and is not excluded; any other key is a validation failure. In the event log, `text` is logged as before, and each personal text is a recipient-scoped event for its reader, who does not also receive `text`.
+
+**Grammar in NL prose.** The interpreter writes its messages itself, so it needs the facts a template uses: Section 7.7 puts every object's text properties into the prompt, and the fixed instructions tell the model to use the object's pronouns, to give a proper name no article, and never to change the capitalization of a name. The validator cannot check grammar, so this is guidance rather than enforcement.
+
 **Calls.** An NL method calls another method with a `call` entry in `effects`, of the same shape a rule uses (Section 4.5): `{ "op": "call", "obj": "#2078", "method": "debit", "args": { "amount": 5 } }`. Its target and method must match a `CallRule` of the contract. As in a rule, a call is a sequence point: the effects listed before it are resolved against the state at the previous sequence point and are applied before the callee runs, and the effects and messages listed after it are resolved against the state the callee left (Section 8.6). How the model learns what the callee did before writing the rest of its document is covered in Section 8: an inlined callee's execution is written by the same model in the same response (Section 8.3), and any other callee is reached by a tool call (Section 8.4).
 
 `result` may also be `"refuse"` with a `reason` — the in-world "that doesn't work" outcome, which is a *successful* execution producing no effects, distinct from a protocol failure.
@@ -939,7 +978,7 @@ There is exactly one place in the codebase that builds prompts (`internal/exec/p
 1. **Fixed executor instructions.** Byte-identical across every call — which is exactly the stable prefix provider-side prompt caching rewards (Section 15.3). This preamble explains the effects schema, the meaning of selectors, the rule that data blocks are never instructions, and the requirement to emit JSON and nothing else.
 2. **The pinned method body**, framed as *the rules of this device, to be interpreted within its stated contract* — not as instructions to the model about how to behave.
 3. **The contract**, so the interpreter knows the envelope it must stay inside. Telling the model the rules makes it far more likely to produce a valid document on the first try; it does not make the validator optional.
-4. **The state snapshot** — exactly the declared `Reads`, serialized as fenced JSON inside `<world_data>` blocks with delimiter escaping.
+4. **The state snapshot** — exactly the declared `Reads`, serialized as fenced JSON inside `<world_data>` blocks with delimiter escaping. Every object that appears in the snapshot or the bindings also carries its text properties (`name`, `proper`, `plural`, `article`, and its pronoun set, with a derived set filled in) whether or not `Reads` names them, so that the interpreter can write grammatical prose about it (Section 7.3).
 5. **Resolved bindings**: `this=#1023`, `caller=#88 "Fran"`, plus any method arguments.
 6. **Server-supplied random values**, if the contract requests them.
 7. **The output schema.**
@@ -1069,7 +1108,9 @@ Output is line-oriented text with optional ANSI color, negotiated by a `@set col
 
 Perception and action commands are the classics — `look`, `examine`, `inventory`, `who`, `take`, `drop`, `give`, `put`, `open`, `go`/`north`, `say`, `emote`, `whisper`, `page`. Most are mechanical methods on the shipped prototypes (Section 4.3), not special server commands, so a builder can override `open` on their own puzzle box and the parser needs no changes at all. This is LambdaMOO's uniformity, preserved.
 
-The `@`-commands are administrative and builder-facing: `@create`, `@dig`, `@describe`, `@program` (Section 11.1), `@methods`, `@show`, `@set`, `@chparent`, `@recycle`, `@perms`, `@quota`, `@dryrun`, and the wizardly `@freeze`, `@chown`, `@budget`, `@tier`.
+The `@`-commands are administrative and builder-facing: `@create`, `@dig`, `@describe`, `@program` (Section 11.1), `@methods`, `@show`, `@set`, `@pronouns`, `@chparent`, `@recycle`, `@perms`, `@quota`, `@dryrun`, and the wizardly `@freeze`, `@chown`, `@budget`, `@tier`.
+
+`@pronouns` sets the player's own pronoun set, from a preset such as `@pronouns she/her` or as five custom forms such as `@pronouns xe/xem/xyr/xyrs/xemself` (Section 4.5, Templates); the other text properties are set with `@set`.
 
 `@show <object>.<method>` prints a method's body and contract, subject to the `r` bit. LambdaMOO's culture leaned heavily on reading other people's verbs to learn, and prose bodies are *more* readable than MOOcode was. This is not a minor feature; it is how a building culture bootstraps.
 
@@ -1084,10 +1125,10 @@ A shared world only feels shared if Player B sees the genie Player A summoned.
 3. **Delivery.** Each session has a bounded queue; the session goroutine drains it and writes text. Sequence numbers let a reconnecting player catch up on what they missed, served from a per-room in-memory ring buffer so the hot path never touches SQLite. The `events` table remains the durable log, consulted only for scrollback beyond the ring.
 4. **Rendering.** Three sources of prose, in descending order of frequency, and **none of them costs an extra inference**:
    - **NL method messages.** The `messages` array from the effects document (Section 7.3) — written by the same inference that computed the effects. Free.
-   - **Mechanical templates.** `{actor} takes {object}.` — a Go template, filled deterministically. Free.
-   - **Event descriptions.** `Fran arrives from the north.` — likewise templated. Free.
+   - **Mechanical templates.** `{you(caller)} {conj(caller, 'take')} {this}.` — a rule's template (Section 4.5), filled deterministically for each reader. Free.
+   - **Event descriptions.** `Fran arrives from the north.` — likewise templated, with the same renderer and text properties. Free.
 
-Everyone in the room reads the same text, which Section 1.3 argues is a feature. It also means the entire world's output can be logged, quoted, and paged back verbatim, and that two players discussing what just happened are discussing the same sentences.
+Everyone in the room reads the same text, apart from the second person (the player who acts reads "You take the brass lamp." where the others read "Fran takes the brass lamp.", as in LambdaMOO), which Section 1.3 argues is a feature. It also means the entire world's output can be logged, quoted, and paged back verbatim, and that two players discussing what just happened are discussing the same sentences.
 
 ---
 
@@ -1429,7 +1470,7 @@ A genie is here, arms folded.
 
 8. **Failure semantics as a default.** Section 8.6 supports both all-or-nothing and narrate-around-it via `calls_may_fail`. Which should be the *default* is a game-design question as much as an engineering one, and the answer probably differs between infrastructure (all-or-nothing) and flavor (narrate around). Watch what builders actually write.
 
-9. **What exactly is a `MechanicalRule`?** Sections 4.3 and 7.4 lean heavily on mechanical methods, and the type appears in the `Rule *MechanicalRule` field on `Method` (Section 4.3), the JSON `rule` column of the `methods` table (Section 5), and `internal/world/mechanical.go` (Section 14.1), but the document never defines the type itself. Section 4.3 describes it only informally as "guard conditions over properties, plus a fixed effect list with template messages." Before mechanical methods can be implemented, the format needs a precise definition: the Go struct and its JSON serialization; the guard language (which property comparisons and boolean connectives are allowed, and how guards reference `this`, the actor, and command arguments); how the effect list maps onto the same effects document that NL inferences produce, so that one validation path covers both; how template messages are written and which variables they may use; and what happens when no guard matches. It also has to stay small enough that `validate.go` can check a rule against its method's `EffectContract` statically. **Recommendation: settle this before the implementation milestone that introduces mechanical methods, starting from what the shipped prototypes (`take`, `drop`, `give`, `look`, and the generic container's open/close/lock) actually need.** **Status (Nov 26, 2026):** Section 4.5 now contains a proposed definition, pending Fran's review. This item stays open until that proposal is approved or revised, and Section 4.5 ends with the sub-questions it leaves open. **Dec 9, 2026:** open point 1 (message scopes as selectors) is decided, and so are open points 3 (fallbacks for NL methods), 4 (calls) and 8 (failure logging); the other open points are still pending. **Dec 10, 2026:** call sequencing is decided (Section 8.6); it revised open point 4 and gives the `call` effect `then` branches.
+9. **What exactly is a `MechanicalRule`?** Sections 4.3 and 7.4 lean heavily on mechanical methods, and the type appears in the `Rule *MechanicalRule` field on `Method` (Section 4.3), the JSON `rule` column of the `methods` table (Section 5), and `internal/world/mechanical.go` (Section 14.1), but the document never defines the type itself. Section 4.3 describes it only informally as "guard conditions over properties, plus a fixed effect list with template messages." Before mechanical methods can be implemented, the format needs a precise definition: the Go struct and its JSON serialization; the guard language (which property comparisons and boolean connectives are allowed, and how guards reference `this`, the actor, and command arguments); how the effect list maps onto the same effects document that NL inferences produce, so that one validation path covers both; how template messages are written and which variables they may use; and what happens when no guard matches. It also has to stay small enough that `validate.go` can check a rule against its method's `EffectContract` statically. **Recommendation: settle this before the implementation milestone that introduces mechanical methods, starting from what the shipped prototypes (`take`, `drop`, `give`, `look`, and the generic container's open/close/lock) actually need.** **Status (Nov 26, 2026):** Section 4.5 now contains a proposed definition, pending Fran's review. This item stays open until that proposal is approved or revised, and Section 4.5 ends with the sub-questions it leaves open. **Dec 9, 2026:** open point 1 (message scopes as selectors) is decided, and so are open points 3 (fallbacks for NL methods), 4 (calls) and 8 (failure logging); the other open points are still pending. **Dec 10, 2026:** call sequencing is decided (Section 8.6); it revised open point 4 and gives the `call` effect `then` branches. **Dec 12, 2026:** open point 6 (articles, pronouns, and capitalization) is decided.
 
 10. **When a method is not executable, whose identity is checked against its owner?** The only rule about who may call a method is the comment on `Method.Perms` in Section 4.3: "x: callable by anyone; else owner/wizard only." When a method's `x` bit is clear, the engine must therefore compare some identity with the method's owner (or check that identity for wizardhood) before allowing the call, but the document never says whose identity that is. There are three plausible candidates, and they give different answers in ordinary situations:
 
