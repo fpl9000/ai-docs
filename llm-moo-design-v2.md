@@ -3,7 +3,7 @@
 **Status:** Draft for review  
 **Author:** Claude Opus 4.8 (at Fran's request)  
 **Date:** 2026-07-14  
-**Last updated:** 2026-12-16  
+**Last updated:** 2026-12-17  
 **Implementation language (server):** Go  
 **Client:** Line-oriented text over TCP (telnet, SSH, or a custom client)
 
@@ -1211,7 +1211,7 @@ Reads matter only to NL methods. A mechanical rule runs on the writer goroutine 
 
 ## 8. Method Composition: Chaining and Inlining
 
-A method may call others: the vending machine's `buy` calls the coin slot's `debit`. This is where a naive implementation gets expensive, and where centralizing inference pays its largest dividend.
+A method may call others: the vending machine's `buy` calls the coin slot's `debit`. This is where a naive implementation gets expensive, and where centralizing inference pays its largest dividend. Section 8.7 summarizes, in one place, how NL and mechanical methods call each other.
 
 ### 8.1 The cost model
 
@@ -1286,6 +1286,41 @@ By default, a failed or rejected execution anywhere in the tree aborts the whole
 Some devices genuinely want the other behavior — the vending machine whose coin slot jams should narrate the jam, not vanish the transaction. A contract flag, `calls_may_fail: true`, lets a caller observe a callee's `refuse` result and go on: a rule tests `result.status` in the call's `then` branches, and an NL caller sees the refusal in the callee's execution or tool result before it writes its narration. The refusing callee changes nothing, its messages are delivered, and the caller's own effects commit. Both semantics are supported because both are legitimate game design, and the engine should not pick for the builder.
 
 A caller sees its callee's result (`ok` or `refuse`, with a reason) and its effects on the world, but there are no return values: a callee cannot compute a value and hand it back. Section 17, item 12, records that as an open question.
+
+### 8.7 Calls between method kinds
+
+This subsection brings together, in one place, how natural-language and mechanical methods call each other. It adds no decisions of its own: every rule below is decided in the section it cites, and if this summary and that section ever disagree, the cited section is the design.
+
+**One interface, one `call` op.** Both kinds of method turn their bindings and the world's state into an effects document (Section 4.3, "One interface, two ways of producing it"), so either kind may call either kind, and everything around a call treats them alike: the contract, the owner's permissions, the validator, the inference budget, and the `executions` log. Both kinds write a call the same way, as a `call` entry in `effects` that names a target object (a selector), a method name (a literal), and named arguments: `{ "op": "call", "obj": "#2078", "method": "debit", "args": { "amount": 5 } }`. A rule writes it as an effect template (Section 4.5, "Calls"), and an NL method writes it in its effects document (Section 7.3, "Calls"). Either way it must match a `CallRule` in the caller's contract (Section 7.2), and `@program` adds it to the static call graph and rejects cycles (Section 8.2). A call from code does not check the callee's `Signature`; its arguments bind the callee's `dobj`, `iobj`, `prep`, and `args` (Section 4.3, "Names and signatures").
+
+**What every call means.** Whatever kinds are involved, calls follow the call-stack semantics of Section 8.6:
+
+- A call is a sequence point. The effects the caller listed before the call are checked by validator steps 2–4 (Section 7.4) and applied to the invocation's overlay of pending writes. The callee runs against the overlay, so it sees them, and its own effects are checked against its own contract and owner and applied in turn. The caller then goes on against the state the callee left.
+- Effects apply in call order, so when two executions write the same property, or move the same object, the later one in call order wins.
+- The whole call tree commits as one transaction. By default a failure, a rejection, or a `refuse` anywhere in the tree aborts all of it. A caller whose contract sets `calls_may_fail` instead sees a callee's `refuse` and goes on, and the refusing callee changes nothing.
+- A caller sees its callee's result (`ok` or `refuse`, with a reason) and the callee's effects on the world, but no return value (Section 17, item 12).
+- Hooks fired by the tree's effects are not part of the tree. They run after it commits, each as an invocation of its own (Section 4.3, "When hooks run").
+
+What differs between the combinations is only how the caller comes to know what its callee did, and what that costs:
+
+| Caller | Callee | How the caller learns what the callee did | Cost |
+|---|---|---|---|
+| Mechanical | Mechanical | An ordinary Go call stack on the writer goroutine, against live state (Section 4.5, "Calls") | No inference and no freshness check |
+| NL | Mechanical | A `call_method` tool call during the caller's inference (Section 8.3) | A round trip in the same conversation, not an inference |
+| Mechanical | NL | The goroutine evaluating the rule waits for the interpreter to produce the callee's document (Section 4.5, "Calls") | One inference per NL callee, unless the calling conversation writes it (see below) |
+| NL | NL | Inlined into the caller's response at the same care level (Section 8.3), or else a tool call (Section 8.4) | Inlined: no extra inference. Tool call: one inference for the callee |
+
+**An NL method calling a mechanical method.** A mechanical callee has no body to put in a prompt, so it is never inlined (Section 8.4). Instead, the orchestrator offers the model the tool `call_method`, whose permitted targets are the mechanical callees named in the `Calls` lists of the methods in the prompt (Section 8.3). When the model reaches the call, it calls the tool with the `call` entry and with the effects its execution has made since its last sequence point. The server checks those effects and applies them to the overlay, evaluates the rule, and anything the rule calls, and returns the callee's effects document, including its result, as the tool result. The model then writes the rest of its document knowing what the callee did. Under `calls_may_fail`, that is how an NL caller sees a mechanical callee's refusal before it writes its narration (Section 8.6). The finished document must contain the effects passed to the tool and the `call` entry, in the same order, or it is rejected. A round trip is not a new inference and does not count against `Budget`, but round trips are capped at 16 per invocation (Section 8.5). In a `high`-care execution, the verification pass replays the first pass's tool results: the same tool call with the same arguments gets the same result, and a call that differs counts as divergence (Section 8.4).
+
+**A mechanical method calling an NL method.** The rule uses its `call` effect, and the call's optional `then` branches, tried in order like cases, test the root `result` (`result.status` and `result.reason`) and see the state the callee left (Section 4.5, "Calls"). A tree with any NL callee leaves the writer goroutine: it runs in the orchestrator, starting from a snapshot. When the rule reaches the NL callee, the goroutine evaluating the rule asks the interpreter for the callee's effects document and waits for it, as Go code waits on any request, so no machinery is needed to pause a rule partway through. If the rule was itself reached by a tool call from an NL conversation at the callee's care level, the orchestrator may ask that conversation to write the callee's execution instead of starting a new inference. Each separate inference counts against the invoking method's `Budget`, each NL callee runs at its own care level (Section 4.5, "How the other `Method` fields apply"), and the whole tree passes the freshness check of Section 6 before it commits. The per-invocation limits of Section 4.5 ("Limits"), at most 100,000 steps and 64 executions, count NL executions as well as mechanical ones. Three further rules apply:
+
+- `@program` warns when a rule's call graph reaches an NL method, because the builder may not expect a mechanical method to take seconds and cost money, and warns again when a rule calls several NL methods, because each is a separate inference that waits for the one before it.
+- A fallback rule may not reach an NL method through its calls, because a fallback runs exactly when an inference cannot, and `@program` rejects one that does (Sections 4.3 and 4.5).
+- Under the operator's `mechanical_only` switch, an NL callee reached from an ordinary mechanical method is replaced by its fallback, as any NL method is (Section 4.5, "Calls").
+
+**An NL method calling an NL method.** This is the case Sections 8.3 and 8.4 were first written for. A callee at the caller's care level that fits in the prompt and whose target is known in advance is inlined: the model writes its execution as another element of the same response, naming the element that called it in `caller` and the `call` entry it answers in `call`, and each element is validated against its own contract and owner. Any other NL callee is reached by a tool call and runs as its own inference against a snapshot built from the overlay.
+
+**Still open.** Three questions about calls remain in Section 17: whether callees should be able to hand back return values (item 12); whose identity is checked when the callee's `x` bit is clear, which is worded to cover callers of both kinds (item 10, sub-question 3); and which failure semantics should be the default (item 8).
 
 ---
 
