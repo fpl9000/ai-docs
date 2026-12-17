@@ -522,7 +522,7 @@ Parsing is strict, as Section 7.4 step 1 requires of effects documents: unknown 
 Three design choices in these types deserve a sentence each:
 
 - **Ordered cases rather than one guard.** Almost every real verb has more than one way to fail, and each failure deserves its own message: "you already have that," "it won't budge," "it's locked." With a single guard and an else branch, the else branch cannot tell the player *which* condition failed. An ordered list of cases, tried top to bottom with the first true guard winning, is the familiar `if / else if / else` (or Lisp's `cond`) and handles this naturally.
-- **Targets are selectors, never computed.** An effect's `obj` and `to`, and a message's `scope`, are selectors in the Section 7.2 sense, not arbitrary expressions. Only a `set_prop` *value* may be computed. This restriction is what makes requirement 3 decidable: checking that `{"op": "move", "obj": "this", "to": "caller"}` is covered by a contract's `{"object": "this", "to": ["caller"]}` is a comparison of strings, whereas checking a computed target against a contract would require knowing what the computation could return.
+- **Targets are selectors, never computed.** An effect's `obj` and `to`, and a message's `scope`, are selectors in the Section 7.2 sense, whose grammar is in Section 7.8, not arbitrary expressions. Only a `set_prop` *value* may be computed. This restriction is what makes requirement 3 decidable: checking that `{"op": "move", "obj": "this", "to": "caller"}` is covered by a contract's `{"object": "this", "to": ["caller"]}` is a comparison of strings, whereas checking a computed target against a contract would require knowing what the computation could return.
 - **Source text, parsed once.** Storing expressions as text keeps `@show` output readable and keeps the JSON small. The cost of parsing is paid once, when the method is saved, which is also when every error that can be found without world state is reported to the builder.
 
 #### The expression language
@@ -1011,7 +1011,7 @@ type EffectContract struct {
 }
 ```
 
-**Selectors** are the small language binding contract slots to runtime objects: `this`, `caller`, `this.location`, `caller.location`, explicit IDs (`#412`), `$name` references to the objects stored on the system object (`$container`; Section 12.1), and property paths on those. There is intentionally **no wildcard over arbitrary objects** — a contract cannot say "write any property anywhere." The single escape hatch is wizard-owned contracts, which may use broader selectors; that is what implements infrastructure like the teleport system, and it is why wizard-owned methods deserve the scrutiny Section 13 gives them.
+**Selectors** are the small language binding contract slots to runtime objects: `this`, `caller`, `this.location`, `caller.location`, explicit IDs (`#412`), `$name` references to the objects stored on the system object (`$container`; Section 12.1), and property paths on those. There is intentionally **no wildcard over arbitrary objects** — a contract cannot say "write any property anywhere." The single escape hatch is wizard-owned contracts, which may use broader selectors, namely the wildcard `*`; that is what implements infrastructure like the teleport system, and it is why wizard-owned methods deserve the scrutiny Section 13 gives them. Section 7.8 gives the formal grammar of selectors, where each root may appear, and how a contract check compares them.
 
 The same selectors name **message scopes**. A contract's `Messages` list says which objects a method may address, and each entry is a selector, checked exactly like the selectors in `Writes` and `Moves`. There is no separate scope vocabulary: `this.owner` replaces the old bare `"owner"`, and a builder who wants a method to tell its own owner rather than the object's owner names that player's ID.
 
@@ -1130,7 +1130,82 @@ There is exactly one place in the codebase that builds prompts (`internal/exec/p
 
 The word "sealed" is retained deliberately: the prompt is *self-sufficient*, containing everything the interpreter needs and nothing it doesn't. That property is what makes an execution reproducible from `(template version, snapshot hash, method version)`, which in turn is what makes Section 17.5's model-migration testing possible.
 
-**Snapshot size caps.** Broad selectors like `this.location.contents` in a cluttered room balloon the prompt, and both cost and latency scale with prompt size. The snapshot builder enforces per-selector caps with explicit truncation markers (`"...and 14 more objects"`), and selectors may request depth-limited views. A method that needs to reason about 200 objects is a method that should be mechanical.
+**Snapshot size caps.** Broad selectors like `this.location.contents` in a cluttered room balloon the prompt, and both cost and latency scale with prompt size. The snapshot builder enforces per-selector caps with explicit truncation markers (`"...and 14 more objects"`), and a read selector says how deep it looks by how many lists it fans out over. Section 7.8 gives the caps and the limits. A method that needs to reason about 200 objects is a method that should be mechanical.
+
+### 7.8 The selector grammar
+
+**Status: Decided (Dec 16, 2026).** This subsection settles plan item B3, which noted that selectors had been described only by example. Fran asked for a grammar that meets the requirements of the rest of this document, and this is it.
+
+Selectors appear in three places, and this subsection defines all three:
+
+1. **Contracts** (Section 7.2): the `prop` of each `WriteRule`, the `object` and `to` of each `MoveRule`, the `parent` of each `CreateRule`, each entry of `Messages`, and the `object` of each `CallRule`.
+2. **Effects** (Sections 4.5 and 7.3): an effect's `obj`, `to`, `parent`, and `owner`, and a message's `scope` and `exclude`, whether a mechanical rule wrote them or an inference did.
+3. **Reads** (Section 4.3): the `StateSelector`s that say what goes into an NL method's snapshot (Section 7.7).
+
+Rule expressions (Section 4.5) use the same dotted paths, but an expression is not a selector. An expression is evaluated to a value, while a selector is also compared as text, which is what lets `@program` check a rule against its contract without running it.
+
+**Three kinds of selector.** An *object selector* names exactly one object. A *property selector* names one property of one object, and it is used only in `Writes`. A *read selector* names data to put in the snapshot, and it alone may fan out over a list to name many values at once.
+
+**Grammar.** In the EBNF of Section 4.5, whose `name`, `objid`, and `placeholder` it reuses:
+
+```
+object_sel = root { step } | "*" ;
+prop_sel   = ( root { step } | "*" ) "." name ;
+read_sel   = root { step | fanout } ;
+root       = "this" | "caller" | "dobj" | "iobj" | "args" | "event"
+           | "created" | objid | placeholder | "$" name ;
+step       = "." name ;
+fanout     = "[*" [ ":" digit { digit } ] "]" ;
+```
+
+Whitespace is not allowed inside a selector, except that the server strips spaces and tabs from either end before parsing. A selector's canonical form is therefore its own text, and two selectors are the same selector exactly when their texts are equal. Names are case-sensitive, as property names are everywhere else in this design, so `this.Gold` and `this.gold` are different selectors.
+
+**Which roots may appear where.** Every root takes its meaning from Section 4.5, "Roots," except `created` and `*`, which exist only in selectors.
+
+| Root | Contracts | Effects | Reads | Notes |
+|---|---|---|---|---|
+| `this`, `caller` | yes | yes | yes | |
+| `dobj`, `iobj` | yes | yes | yes | Rejected at save time in a hook method, where they are always `#-1`. |
+| `args` | yes | yes | yes | Must be followed by a step, as in `args.target`, because `args` itself is a map. The value must be an object reference when the selector is resolved. A called method gets one when its caller passes an object; a typed command's `args` are strings, so `args` is rarely useful in a command method's object selectors. |
+| `event` | yes | yes | yes | Hook methods only, followed by a payload field, as in `event.object` (Section 4.3). |
+| `created` | yes | no | no | Matches any object that the current execution created (Section 7.2, "New objects"). |
+| `#new1`, ... | no | yes | no | Only in the outcome or effects document whose `create` defined it (Section 7.3). Contracts use `created` instead. |
+| `#412`, `$name` | yes | yes | yes | |
+| `*` | wizard only | no | no | Matches any object. Below. |
+
+`prep` and `result` are expression roots but not selector roots, because neither can name an object: `prep` is a string, and `result` is a map.
+
+**The wizard wildcard.** Section 7.2 promises wizard-owned contracts "broader selectors." That promise is exactly one token, `*`. As an object selector, it matches any object, so a `MoveRule` of `{"object": "*", "to": ["*"]}` lets a method move anything anywhere, and a `Messages` entry of `"*"` lets it address anyone. In a property selector, `*.gold` names the property `gold` on any object. `@program` rejects `*` in any contract whose method is not wizard-owned, and `*` never appears in an effect or a read selector, because those must name something specific. The permission re-check of Section 7.4 still applies to every effect a wildcard covers. A wildcard widens what the contract allows, never what the method's owner may do.
+
+**Resolving a selector.** The server resolves a selector against a world state: the snapshot for an NL method, or the state at the most recent sequence point for a mechanical rule (Section 4.5, "Evaluation"). It starts from the value of the root and applies each step by the path rules of Section 4.5, "Paths": on an object, a step reads an engine-maintained field (`name`, `aliases`, `location`, `contents`, `parent`, `owner`) or an inherited property, and on a map it reads a key. Each property read is checked against the method owner's read rights, exactly as in a rule. Then:
+
+- An *object selector* must end at a reference to a live object other than `#-1`. Anything else, including a path through `#-1`, a missing property, an unreadable one, or a value that is not an object reference, is an error, handled like any other validator rejection (Section 7.4).
+- A *property selector* resolves everything before its last name as an object selector. The last name is the property, which need not exist yet, so a `set_prop` may create it, and which must not be one of the engine-maintained fields `location`, `contents`, `parent`, or `owner`, because a `set_prop` cannot change those. Only a `move` changes where an object is.
+- A *read selector* never fails the whole snapshot. A part that cannot be resolved is recorded in the snapshot as a marker that says why, such as `{"unresolved": "no such property"}`, `{"unresolved": "not readable"}`, or `{"unresolved": "#-1"}`, so that the interpreter knows the value is missing and can say so in the fiction, as for `take` with nothing named.
+
+Every intermediate value is a read. Resolving `caller.location.description` reads `caller.location` and then the room's `description`, and both go into the version-stamped read set of Section 6, together with the `contents` field of any object whose contents a read selector lists. So if the caller walks into another room, or something new arrives in a room whose contents the method listed, before the inference returns, the execution is stale and goes down the re-check path of Section 6.
+
+**Matching a contract.** The contract check compares each effect's targets with the contract's selectors, and it works one of two ways:
+
+- *For a mechanical rule, at save time,* the comparison is textual. An effect's `obj` or `to` matches a contract selector when their texts are equal. A `set_prop` matches a `WriteRule` when the effect's `obj`, a dot, and its `prop` together equal the rule's `prop`. A placeholder such as `#new1` matches `created`. The wildcard `*` matches any object selector, and `*.gold` matches any property selector that ends in `.gold`.
+- *For an NL method, at validation,* the comparison is of resolved objects. An NL effects document may name an object by selector or by literal ID (Section 7.3). The validator resolves the effect's targets and the contract's selectors against the same snapshot and compares the resulting IDs. To make this possible, the snapshot builder resolves every object selector in the contract when it builds the snapshot, whether or not `Reads` names it, records each resolution in the read set, and lists the results in the prompt's bindings (Section 7.7), as in `caller.location=#17 "the Garden"`. The interpreter can then write either form.
+
+**Fan-out in Reads.** A step applied to an object reads one value. `[*]` applies the rest of the selector to each element of a list instead. So `this.location.contents` reads the list of objects in the room, each shown with its text properties (Section 7.7), and `this.location.contents[*].description` reads each of those objects' descriptions. Two fan-outs give a two-level view: `this.contents[*].contents[*].name` reads what is inside each thing inside a container. Fan-out is allowed only in read selectors. A contract never quantifies over a list, which keeps it checkable by comparing text, as Section 17, item 3 recommends. Where a fanned-out step does not apply to an element, for example because the element is a string or lacks the property, that element gets an `unresolved` marker and the others are read as usual.
+
+**Order of contents.** An object's `contents` is ordered by object number, oldest object first. Section 5 derives `contents` from `location` rather than storing it, so this order costs nothing, and a fixed order keeps snapshots reproducible (Section 7.7) and keeps `names(this.contents)` stable from one look to the next. The same order applies wherever `contents` appears, in rule expressions as well as in reads.
+
+**Caps and limits.** `@program` checks the first two when it saves a method, and the snapshot builder applies the rest:
+
+- *Length.* A selector has at most 8 steps, not counting its root. Deeper paths almost always mean a builder is reaching through objects a method should not depend on.
+- *Fan-outs.* A read selector has at most 2 fan-outs. That is the depth limit: a method sees a room, the things in it, and what is inside those things, and no further.
+- *Elements per list.* Each fan-out keeps at most 20 elements by default. A read selector can ask for more with an explicit cap, as in `this.location.contents[*:50].name`, up to 100. A bare list read, such as `this.location.contents` with no fan-out, is capped the same way, at 20, and `this.location.contents[*:50]` raises its cap. The rest are replaced by a marker such as `"...and 14 more objects"`.
+- *Values per selector.* One read selector contributes at most 100 values to the snapshot in all, across both of its fan-outs, with a marker for the rest.
+- *Objects per snapshot.* A whole snapshot describes at most 200 distinct objects. Past that, the builder stops expanding lists and adds markers.
+- *String length.* A string value longer than 4,000 characters is cut there, with a marker such as `"...[2,310 more characters]"`, so that one long description cannot fill a prompt.
+
+Reads matter only to NL methods. A mechanical rule runs on the writer goroutine and reads whatever its expressions read, under its own work limit (Section 4.5, "Limits"), so a rule has no `Reads` and no snapshot.
+
+**Save-time checks.** For every selector in a method's contract, rule, and `Reads`, `@program` checks that it parses as the right kind, that its root is allowed in that place and for that kind of method by the table above, that it is within the length and fan-out limits, that each explicit cap is at most 100, and that `*` appears only in a wizard-owned method's contract. A selector that fails any check stops the save, with a message that names the selector and the rule it broke.
 
 ---
 
@@ -1651,7 +1726,7 @@ the spout...
 
 2. **What is the client, really?** Telnet is the baseline and the compatibility guarantee. But a custom Go client could offer TLS by default, a proper input line with history, local aliasing, and a structured "thinking" indicator instead of a printed beat — without changing the server, if the protocol negotiates capabilities on connect. Whether that is worth building before the world is fun is doubtful. **Recommendation: telnet-only for the first release; design the line protocol so a capability handshake can be added without breaking it.**
 
-3. **How expressive should selectors get?** The selector language is deliberately tiny. Experience will show whether builders need quantified selectors ("any object in this container") and whether those can stay validatable — an unquantified contract is easy to check, and "for all X in C" is where checkability starts to erode. **Recommendation: start tiny; extend only against demonstrated need, and never past what `validate.go` can decide without an inference.**
+3. **How expressive should selectors get?** The selector language is deliberately tiny. Experience will show whether builders need quantified selectors ("any object in this container") and whether those can stay validatable — an unquantified contract is easy to check, and "for all X in C" is where checkability starts to erode. **Recommendation: start tiny; extend only against demonstrated need, and never past what `validate.go` can decide without an inference.** **Dec 16, 2026:** Section 7.8 now gives the formal grammar (plan item B3), and it stays tiny: contracts have no quantifiers, wizard-owned contracts get the single wildcard `*`, and fan-out over a list is allowed only in `Reads`, where it widens what an inference sees but not what it may change. This item stays open as a question about future extensions.
 
 4. **Should mechanization be automatic?** The Programmer suggests mechanizing methods that never decide anything. It could go further: the Curator (Section 11.2) could notice that a given NL method has produced effects that a mechanical rule would reproduce exactly, over hundreds of executions, and propose a derived rule. This is JIT compilation for prose, and it is either an elegant fit for the architecture or a beautiful distraction. Unclear which. **Update (Dec 9, 2026):** the explicit, builder-initiated half of this is now designed: `@program` can compile a body into a rule with one inference, either as a replacement or as a fallback (Section 4.3). What remains open here is only whether the Curator should *propose* compilation on its own, based on observed executions.
 
