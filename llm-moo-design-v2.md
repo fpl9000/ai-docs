@@ -891,15 +891,26 @@ CREATE TABLE players (
 );
 
 -- Append-only event log: both the fan-out source and the audit trail.
+-- An event has at most one audience (Section 10, "Event scope"): the
+-- players directly inside `room`, or the one player `recipient`. A row
+-- with neither is kept only in the log and reaches only a wizard's
+-- world-wide subscription.
 CREATE TABLE events (
-  seq     INTEGER PRIMARY KEY AUTOINCREMENT,
-  ts      TEXT NOT NULL,
-  kind    TEXT NOT NULL,                   -- 'moved','prop_set','said',...
-  actor   INTEGER,                         -- player or object that caused it
-  room    INTEGER,                         -- perception scope
-  payload TEXT NOT NULL                    -- JSON
+  seq       INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts        TEXT NOT NULL,
+  kind      TEXT NOT NULL,                 -- 'moved','prop_set','said',...
+  actor     INTEGER,                       -- player or object that caused it
+  room      INTEGER,                       -- the object X of Section 7.3,
+                                           -- whose direct occupants hear it:
+                                           -- usually a room, possibly a
+                                           -- vehicle or other container
+  recipient INTEGER,                       -- the one player who hears it
+  payload   TEXT NOT NULL,                 -- JSON
+  CHECK (room IS NULL OR recipient IS NULL)
 );
 CREATE INDEX idx_events_room_seq ON events(room, seq);
+CREATE INDEX idx_events_recipient_seq ON events(recipient, seq)
+  WHERE recipient IS NOT NULL;
 
 -- Every execution, NL or mechanical (Section 4.5, open point 8), for
 -- debugging, cost accounting, and model-migration regression testing
@@ -1062,7 +1073,7 @@ Executing a method means producing this JSON, and nothing else:
 - Otherwise, the message goes to every player whose location is X. For a room this is everyone present, which is the usual `caller.location` case; for a vehicle or any other object a player can be inside, it is everyone directly inside it. Players nested more deeply, such as one inside a box that is itself in the room, do not hear it, as with LambdaMOO's `announce`.
 - Players named in `exclude`, also selectors resolved against the same snapshot, are left out.
 
-A scope that does not resolve to a valid object (a path through `#-1`, say) is an error, handled like any other validator rejection (Section 7.4). The contract check of step 2 compares the resolved scope with the resolved entries of `Messages`, so an NL method may write either a selector such as `"iobj"` or the literal ID it resolves to. In the event log (Section 5), a player-addressed message is a recipient-scoped event and any other message is room-scoped with X as its `room`, which is what plan item B8's `recipient` column is for.
+A scope that does not resolve to a valid object (a path through `#-1`, say) is an error, handled like any other validator rejection (Section 7.4). The contract check of step 2 compares the resolved scope with the resolved entries of `Messages`, so an NL method may write either a selector such as `"iobj"` or the literal ID it resolves to. In the event log (Section 5), a player-addressed message is a recipient-scoped event, with X in its `recipient` column, and any other message is room-scoped, with X in its `room` column (Section 10, "Event scope").
 
 **Text for one reader.** A message may carry `personal`, a map from an object ID to the text that object reads instead of `text`, as in `{ "scope": "caller.location", "text": "Fran takes the brass lamp.", "personal": { "#88": "You take the brass lamp." } }`. A rule produces it from templates that use `you()` (Section 4.5, Templates), and an NL method may write it too, which spares it the pair of messages joined by `exclude`. Every key must be a player who hears the message and is not excluded; any other key is a validation failure. In the event log, `text` is logged as before, and each personal text is a recipient-scoped event for its reader, who does not also receive `text`.
 
@@ -1404,12 +1415,19 @@ The `@`-commands are administrative and builder-facing: `@create`, `@dig`, `@des
 A shared world only feels shared if Player B sees the genie Player A summoned.
 
 1. **Emission.** Every committed transaction appends typed events: `moved`, `prop_set` (only for `r`-readable properties — secret state changes emit nothing), `said`, `emoted`, `method_result`, `object_created`, `connected`/`disconnected`.
-2. **Scoping.** Events carry a `room` or an explicit recipient. The bus delivers an event to a session if the player is in that room or is the recipient. There is no global firehose for ordinary players; wizards may subscribe world-wide.
-3. **Delivery.** Each session has a bounded queue; the session goroutine drains it and writes text. Sequence numbers let a reconnecting player catch up on what they missed, served from a per-room in-memory ring buffer so the hot path never touches SQLite. The `events` table remains the durable log, consulted only for scrollback beyond the ring.
+2. **Scoping.** Each event has at most one audience: the players directly inside its `room`, or its one `recipient` (see "Event scope" below). The bus delivers an event to a session if the player is directly inside that room and not excluded, or is the recipient. There is no global firehose for ordinary players; wizards may subscribe world-wide, and only they see an event with neither a `room` nor a `recipient`.
+3. **Delivery.** Each session has a bounded queue; the session goroutine drains it and writes text. Sequence numbers let a reconnecting player catch up on what they missed, served from in-memory ring buffers so the hot path never touches SQLite: one per room for room-scoped events, and a small one per player for recipient-scoped events. The `events` table remains the durable log, consulted only for scrollback beyond the rings.
 4. **Rendering.** Players read only text that something wrote as text. There are three sources of it, in descending order of frequency, and **none of them costs an extra inference**:
    - **NL method messages.** The `messages` array from the effects document (Section 7.3) — written by the same inference that computed the effects. Free.
    - **Mechanical templates.** `{you(caller)} {conj(caller, 'take')} {this}.` — a rule's template (Section 4.5), filled deterministically for each reader. Free.
    - **Engine notices.** `Fran has connected.` — fixed templates, using the same renderer and text properties, for the few things the engine does on its own initiative: a player connecting or disconnecting, a disconnected player being sent home, and an object being recycled. Free.
+
+**Event scope (decided Dec 17, 2026).** The `events` table (Section 5) records each event's audience, so that catch-up and scrollback give a player exactly what they saw live, and never someone else's whisper:
+
+- **One audience per row.** An event has a `room`, a `recipient`, or neither, never both. A message addressed to a player (Section 7.3, "Who hears a message"), such as a whisper, a page, or a `give` recipient's private line, is one row with that player as `recipient`. A page to two players is two rows, and the sender's own "You page…" line is a third. Every other message, and every data event such as `moved` or `prop_set`, has as its `room` the object X whose direct occupants hear it, which is usually a room but may be a vehicle or another container. An event with no audience, such as `object_created` for an object that starts nowhere, has neither, and only a wizard's world-wide subscription sees it.
+- **Exclusions are logged.** A room-scoped message's payload holds the resolved IDs of the players in its `exclude` list and of the readers of its personal texts (Section 7.3, "Text for one reader"). Live delivery and replay both skip those players, so nobody reads a line they were left out of, and a personal text's reader, who gets their own recipient-scoped row, never receives the room's `text` as well.
+- **Catch-up.** A reconnecting player receives the events after their last sequence number from the ring buffer of the object they are directly inside, together with those from their own recipient ring, merged in sequence order. This is enough because a player stays where they were while briefly disconnected. Beyond the rings, scrollback reads the `events` table through its two indexes, on `(room, seq)` and on `(recipient, seq)`.
+- **Hooks are unchanged.** `on_hear` already ignores a message addressed to one recipient (Section 4.3), so the new column changes nothing about who overhears what.
 
 **Whoever causes a change narrates it** (decided Dec 12, 2026; Section 4.5, open point 7). A method writes the prose for its own effects, and the engine writes prose only for its own acts, listed above. Events such as `moved` and `prop_set` are data, not prose: they fire hooks such as `on_enter` and `on_exit` (Section 4.3), are kept in the `events` log, and reach a client that has negotiated a richer protocol (Section 18.1), but the session layer never turns them into text for a telnet player. This is LambdaMOO's rule. Its server's `move()` printed nothing, and movement prose came from verbs, chiefly an exit's `move` verb with its `leave`, `oleave`, `arrive`, and `oarrive` messages. The rule prevents duplicate narration, such as a method's "Fran tosses the ball to Michelle." followed by an engine's "The ball moves to Michelle.", and keeps the method's prose, which is always the more specific of the two. Its cost is that a method that writes no message makes a silent change, which is sometimes intended (a secret passage) and sometimes a mistake; `@program` warns about the second case for rules (Section 4.5, Save-time checks). An object that wants to react to an arrival, such as a parrot that greets newcomers, does it with an `on_enter` hook, which adds something new instead of repeating the move.
 
@@ -1643,7 +1661,7 @@ moosd/
 ├── internal/agents/      // Bootstrap agent definitions (Programmer, Librarian,
 │                         // Cartographer, Curator, Guide) -- data, not code
 ├── internal/bus/         // Event bus: per-session bounded queues, seq numbers,
-│                         // per-room ring buffers
+│                         // per-room and per-player ring buffers
 ├── internal/session/     // TCP/TLS listener, line protocol, parser (Sec 9),
 │   ├── parse.go          // Stage 1: the deterministic grammar
 │   └── render.go         // Templates for mechanical and event prose
