@@ -197,6 +197,7 @@ Several choices deserve explanation:
 - **Strict containment tree.** `Location`/`Contents` form a tree rooted at the special object `#-1` ("nowhere"). The *game map* is not a separate data structure: it is simply the set of objects flagged `Room`, connected by objects flagged `Exit` (an exit lives inside its source room and carries a `destination` property naming the target room). Player location is just the player object's `Location`. This uniformity means the map, inventories, and containers all persist, replicate, and permission-check through one mechanism.
 - **`Fertile`** marks an object others may create children of (LambdaMOO's `f` bit). This is how shared behavior spreads: a wizard publishes a fertile "generic container," and players parent their chests and backpacks to it, inheriting audited behavior for free.
 - **`Frozen`** is a wizard-settable flag meaning "no method on this object may be edited," protecting load-bearing infrastructure from well-intentioned prose edits.
+- **One source of truth for wizards and quotas (decided Dec 17, 2026).** Earlier drafts kept wizard status in two places, the `Wizard` flag and a `players.wizard` column, and the object quota in two places, a `players.quota` column and a `quota` property. Two copies of one fact eventually disagree, and a permission check that reads the wrong copy is a security bug. So each fact now has exactly one home, as the containment tree does. The `Wizard` flag on the player object is the only record of wizardhood: the `players` table has no wizard column (Section 5), and every check, including `has_flag(x, "wizard")` in a rule, reads the flag. The `players.quota` column is the only record of a player's object quota, and the `quota` property is a read-only view of it (Section 4.2). This settles plan item B5.
 
 ### 4.2 Properties
 
@@ -217,7 +218,7 @@ type Property struct {
 
 Property values are JSON, not prose with hidden meaning. This is what makes validation possible: when a method proposes `set #1023.lit = true`, the server checks the type against the property's existing type, applies the permission bits, and enforces the declared schema — none of which is possible if state hides inside prose. Prose belongs in *description-like* properties (`description`, `smell`, `read_text`), which are simply string-valued properties that happen to be shown to players.
 
-**Built-in properties** exist on every object and are engine-maintained or engine-validated: `name`, `aliases`, `description`, the text properties `proper`, `plural`, `article`, and `pronouns` that say how the object's name and pronouns are rendered in messages (Section 4.5, Templates), and for players `home` (where they return when disconnected) and `quota` (Section 12.5).
+**Built-in properties** exist on every object and are engine-maintained or engine-validated: `name`, `aliases`, `description`, the text properties `proper`, `plural`, `article`, and `pronouns` that say how the object's name and pronouns are rendered in messages (Section 4.5, Templates), and for players `home` (where they return when disconnected) and `quota` (Section 12.5). `quota` is not stored with the other properties. Reading it, in a rule, a snapshot, or `@show`, returns the player's `players.quota` column (Section 5), and anyone may read it. No `set_prop` may write it, and `@program` rejects a contract whose `Writes` names it. Only the wizard command `@quota` changes it (Section 12.5).
 
 ### 4.3 Methods
 
@@ -879,11 +880,13 @@ CREATE TABLE methods (
   PRIMARY KEY (obj, name)
 );
 
+-- Wizard status is not stored here: the Wizard bit in objects.flags is its
+-- only record (Section 4.1). quota is the only record of the player's object
+-- quota; the quota property is a read-only view of it (Section 4.2).
 CREATE TABLE players (
   obj        INTEGER PRIMARY KEY,          -- FK to objects.id
   pw_hash    TEXT    NOT NULL,             -- password auth over the socket
-  quota      INTEGER NOT NULL DEFAULT 20,
-  wizard     INTEGER NOT NULL DEFAULT 0,
+  quota      INTEGER NOT NULL DEFAULT 20,  -- most objects the player may own
   last_seen  TEXT
 );
 
@@ -1558,7 +1561,7 @@ A fourth is worth teaching once a builder has been bitten: **if it never decides
 
 ### 12.5 Quotas and budgets
 
-- **Object quota** (default 20, wizard-adjustable) bounds database growth per player, exactly as in LambdaMOO.
+- **Object quota** (default 20, wizard-adjustable) bounds database growth per player, as in LambdaMOO. The quota is the most objects a player may own at once, stored only in `players.quota` and shown as the read-only `quota` property (Section 4.1). How many a player owns now is not stored anywhere: the server counts the live objects whose owner is that player, not counting the player object itself. Creating an object therefore uses one unit, and recycling one gives it back, with no counter that could drift from the truth. A wizard changes a player's quota with `@quota`, and anyone may see their own with `@quota` alone.
 - **Inference budget per invocation** (Section 8.5) bounds the cost of any single action.
 - **Hook rate limits** (default 6/minute per object, burst 3, plus a per-room cap) bound the ambient cost of a busy room, and the **hook depth limit** (default 4) stops hooks from firing each other forever (Section 4.3, "Hooks firing hooks").
 - **Per-player daily inference budget** bounds a player's total spend. It also pays for the hooks on that player's objects; hooks on wizard-owned objects draw on a separate **world budget** set by the operator (Section 4.3, "Who pays for a hook"). On exhaustion, `routine` and `normal` actions degrade to mechanical behavior with a terse note (the method's fallback rule, or the nearest ancestor's rule, or a refusal; Section 4.3), while `high`-care actions queue rather than downgrade — care is never traded for latency, because the whole point of `high` is that the outcome matters.
