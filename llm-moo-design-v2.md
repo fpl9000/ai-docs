@@ -1425,7 +1425,7 @@ The `@`-commands are administrative and builder-facing: `@create`, `@dig`, `@des
 
 A shared world only feels shared if Player B sees the genie Player A summoned.
 
-1. **Emission.** Every committed transaction appends typed events: `moved`, `prop_set` (only for `r`-readable properties — secret state changes emit nothing), `said`, `emoted`, `method_result`, `object_created`, `connected`/`disconnected`.
+1. **Emission.** Every committed transaction appends typed events: `moved`, `prop_set` (only for `r`-readable properties — secret state changes emit nothing), `said`, `emoted`, `method_result`, `object_created`, `connected`/`disconnected`, and `flag_set` (a change to an object's flags, such as `@wizard`; Section 9.2).
 2. **Scoping.** Each event has at most one audience: the players directly inside its `room`, or its one `recipient` (see "Event scope" below). The bus delivers an event to a session if the player is directly inside that room and not excluded, or is the recipient. There is no global firehose for ordinary players; wizards may subscribe world-wide, and only they see an event with neither a `room` nor a `recipient`.
 3. **Delivery.** Each session has a bounded queue; the session goroutine drains it and writes text. Sequence numbers let a reconnecting player catch up on what they missed, served from in-memory ring buffers so the hot path never touches SQLite: one per room for room-scoped events, and a small one per player for recipient-scoped events. The `events` table remains the durable log, consulted only for scrollback beyond the rings.
 4. **Rendering.** Players read only text that something wrote as text. There are three sources of it, in descending order of frequency, and **none of them costs an extra inference**:
