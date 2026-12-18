@@ -876,8 +876,24 @@ CREATE TABLE methods (
   reads     TEXT    NOT NULL DEFAULT '[]', -- JSON array of StateSelectors
   budget    INTEGER NOT NULL DEFAULT 4,    -- inference budget for call tree
   version   INTEGER NOT NULL DEFAULT 1,    -- bumped on each edit; in-flight
-                                           -- executions pin a version
+                                           -- executions pin a version, and
+                                           -- method_versions keeps old ones
   PRIMARY KEY (obj, name)
+);
+
+-- Every saved version of every method, append-only (decided Dec 18, 2026).
+-- `methods` holds the live version; this table keeps the older ones, so that
+-- a past execution's prompt can be rebuilt after its method was edited
+-- ("Rebuilding a past prompt", below).
+CREATE TABLE method_versions (
+  obj       INTEGER NOT NULL,
+  name      TEXT    NOT NULL,
+  version   INTEGER NOT NULL,
+  saved_ts  TEXT    NOT NULL,
+  saved_by  INTEGER NOT NULL,              -- the player whose edit made it
+  method    TEXT    NOT NULL,              -- JSON of the whole methods row as
+                                           -- it stood at this version
+  PRIMARY KEY (obj, name, version)
 );
 
 -- Wizard status is not stored here: the Wizard bit in objects.flags is its
@@ -939,12 +955,17 @@ CREATE TABLE executions (
   effects      TEXT NOT NULL,              -- validated effects committed
   verdict      TEXT NOT NULL,              -- 'committed','rejected:contract',
                                            -- 'rejected:perms','fizzled',...
+  inputs       TEXT NOT NULL DEFAULT '{}', -- JSON: arguments, bindings, random
+                                           -- draws, and the (obj, name,
+                                           -- version) of every method body
+                                           -- in the prompt (below)
   in_tokens    INTEGER, out_tokens INTEGER, latency_ms INTEGER
 );
 
 -- Content-addressed snapshots. State repeats constantly across executions, so
 -- storing each prompt's snapshot verbatim would write the same kilobytes over
--- and over. Prompts are reconstructed for replay from template + hash.
+-- and over. Prompts are rebuilt from the template, this hash, the method
+-- versions and the execution's inputs ("Rebuilding a past prompt", below).
 CREATE TABLE snapshots (
   hash TEXT PRIMARY KEY,                   -- SHA-256 of canonical JSON
   body BLOB NOT NULL                       -- zstd-compressed canonical JSON
@@ -954,6 +975,16 @@ CREATE TABLE snapshots (
 Every world mutation is applied inside a SQLite transaction that also appends the corresponding rows to `events`, so state and the event log can never disagree. WAL gives durable single-writer transactions and the engine already serializes writes (Section 6), so no additional journaling layer is needed. A nightly `VACUUM INTO` snapshot provides cheap backups.
 
 **Retention.** Routine `committed` execution rows age out after a configurable window (default 30 days); rejected and `high`-care rows are kept indefinitely, because those are the ones a builder will want to read when their lamp misbehaves and the ones the model-migration harness replays.
+
+**Rebuilding a past prompt (decided Dec 18, 2026).** When a method misbehaves, the `events` log shows what happened, and the `executions` row shows what the model returned, but neither shows what the model was asked. To save space, a row does not store its prompt text. Instead, the prompt can be rebuilt exactly, with no inference, from five things the database keeps:
+
+- **The template**, named by `prompt_tmpl`. Templates, including the fixed preamble, are compiled into the server, and a release that changes one keeps the old versions as well, because they are small and a rebuild needs the version the row names.
+- **The snapshot**, named by `snapshot_ref` (the `snapshots` table).
+- **Every method body in the prompt**, at the version used. The row's `inputs` lists each one as an (object, name, version) triple, including inlined callees that were offered but never called (Section 8.3), and `method_versions` holds their text even after later edits.
+- **The arguments and bindings**: the command's arguments (such as `{for: "a wish"}` in Section 16) and the resolved `this`, `player`, `caller`, direct object, and indirect object, also in `inputs`.
+- **The random draws** the server supplied (Section 7.6), also in `inputs`.
+
+A rebuilt prompt beside the row's `raw_output` answers "why did the lamp do that?" for a builder or a wizard. Saving a method writes its new `method_versions` row in the same transaction that bumps `methods.version`. A `method_versions` row other than the live version is deleted once no kept `executions` row names it, so the table grows only with the retention window. The command that shows a rebuilt prompt is not yet designed. Re-running rebuilt prompts against a model, which does cost inference, is the separate question of Section 17.5.
 
 ---
 
@@ -1139,7 +1170,7 @@ Model choice per tier lives in `moosd.toml` (Section 14.4), so an operator can r
 
 If a method involves chance ("the cursed coin burns you half the time"), its contract sets `Random: true` and the sealed prompt includes pre-drawn values from the server's RNG: `random: [0.7134]`, with instructions for mapping them to outcomes.
 
-This is not primarily an anti-cheating measure. It exists because **an LLM asked to be random is not random** — it has characteristic biases, it will not produce a stable long-run distribution, and it cannot be tested. A world whose economy depends on a 5% drop rate needs that rate to actually be 5%, verifiable by counting. Server-supplied draws make randomness a property of the engine, where it can be seeded, logged, and reasoned about.
+This is not primarily an anti-cheating measure. It exists because **an LLM asked to be random is not random** — it has characteristic biases, it will not produce a stable long-run distribution, and it cannot be tested. A world whose economy depends on a 5% drop rate needs that rate to actually be 5%, verifiable by counting. Server-supplied draws make randomness a property of the engine, where it can be seeded, logged, and reasoned about. Each execution's draws are recorded in its `executions` row (Section 5).
 
 ### 7.7 Sealed prompt construction
 
@@ -1153,7 +1184,7 @@ There is exactly one place in the codebase that builds prompts (`internal/exec/p
 6. **Server-supplied random values**, if the contract requests them.
 7. **The output schema.**
 
-The word "sealed" is retained deliberately: the prompt is *self-sufficient*, containing everything the interpreter needs and nothing it doesn't. That property is what makes an execution reproducible from `(template version, snapshot hash, method version)`, which in turn is what makes Section 17.5's model-migration testing possible.
+The word "sealed" is retained deliberately: the prompt is *self-sufficient*, containing everything the interpreter needs and nothing it doesn't. That property is what makes an execution's prompt reproducible from its template version, snapshot hash, method versions, and inputs (Section 5, "Rebuilding a past prompt"), which in turn is what makes Section 17.5's model-migration testing possible. What is reproducible is the prompt, not the output: a model given the same prompt twice may not answer the same way.
 
 **Snapshot size caps.** Broad selectors like `this.location.contents` in a cluttered room balloon the prompt, and both cost and latency scale with prompt size. The snapshot builder enforces per-selector caps with explicit truncation markers (`"...and 14 more objects"`), and a read selector says how deep it looks by how many lists it fans out over. Section 7.8 gives the caps and the limits. A method that needs to reason about 200 objects is a method that should be mechanical.
 
@@ -1828,7 +1859,7 @@ the spout...
 
 4. **Should mechanization be automatic?** The Programmer suggests mechanizing methods that never decide anything. It could go further: the Curator (Section 11.2) could notice that a given NL method has produced effects that a mechanical rule would reproduce exactly, over hundreds of executions, and propose a derived rule. This is JIT compilation for prose, and it is either an elegant fit for the architecture or a beautiful distraction. Unclear which. **Update (Dec 9, 2026):** the explicit, builder-initiated half of this is now designed: `@program` can compile a body into a rule with one inference, either as a replacement or as a fallback (Section 4.3). What remains open here is only whether the Curator should *propose* compilation on its own, based on observed executions.
 
-5. **What happens when the model changes?** Method bodies written against one model generation may interpret differently under the next, and a world is a long-lived artifact. The `executions` table is a regression corpus that writes itself: replaying stored (template, snapshot hash, method version) triples against a new model and diffing *effects* — never narration — gives a concrete upgrade-readiness signal. Whether that diff is actionable at scale, and what a builder should do when their lamp fails the diff, is unspecified. Pinning a model per world is the crude fallback.
+5. **What happens when the model changes?** Method bodies written against one model generation may interpret differently under the next, and a world is a long-lived artifact. The `executions` table is a regression corpus that writes itself: replaying stored (template, snapshot hash, method version) triples against a new model and diffing *effects* — never narration — gives a concrete upgrade-readiness signal. Whether that diff is actionable at scale, and what a builder should do when their lamp fails the diff, is unspecified. Pinning a model per world is the crude fallback, and it is not permanent, because providers retire model versions on their own schedule. **Dec 18, 2026:** the part that needs no inference is decided: Section 5 now keeps every method version and each execution's inputs, so any kept execution's prompt can be rebuilt exactly. Re-running rebuilt prompts against a new model is deferred until a model the world uses is about to be retired. It costs one inference per execution replayed, and because a model's output is not fully deterministic, it compares effects, never text.
 
 6. **Agent identity and consent.** The Understudy (Section 11.2) — an agent playing an absent player's character — raises questions no amount of contract enforcement answers. Who consents, how visibly is it marked, and what happens when the player returns to find their character said something? Adjacent and equally unresolved: should agents be marked as non-human in `who`? LambdaMOO's culture answered this socially, and it might be right to let this one be a social question too.
 
