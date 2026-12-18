@@ -1394,6 +1394,17 @@ This ordering matters for a reason beyond cost: making `take lamp` cost an infer
 
 One goroutine per connection. Authentication is `connect <player> <password>` against `players.pw_hash`, as in LambdaMOO; the world is playable over raw telnet, and an operator who cares about credentials in cleartext runs it behind SSH or TLS (Section 13.4).
 
+**Accounts (decided Dec 17, 2026).** Wizards create accounts, and an operator may also let strangers create their own. Creating accounts matters more here than in LambdaMOO, because every player has a daily inference budget (Section 12.5), and the operator pays for every inference. Each account is therefore one more claim on the operator's bill, and a stranger who can make accounts freely can multiply that claim. The rules:
+
+- **`@make-player <name> [<password>]`** is a wizard command that creates a player. If the password is omitted, the server generates a random one and shows it to that wizard alone. It is the only way to create a player while open registration is off, and it is how an operator connected as `#2` (Section 12.1) creates the first real wizards.
+- **`@wizard <player>` and `@unwizard <player>`** are wizard commands that set and clear the `Wizard` flag (Section 4.1), which no other command or effect can change. Each use is recorded in the `events` log as a `flag_set` event with neither a `room` nor a `recipient` (Section 10, "Event scope"), which only wizards' world-wide subscriptions see, so a change of wizardhood is never silent.
+- **Open registration** is off by default. When the configuration key `open_registration` is on (Section 14.4), the login prompt also accepts `create <name> <password>`, as LambdaMOO's did, which creates the player and connects as it. The server limits creations to one per network address per hour by default (`registration_rate_limit`), so one stranger cannot make accounts in bulk.
+- **One creation path.** Both routes run the same Go code, the code that the bootstrap uses for `#2`. The new player is a child of `$player` (`#7`) with the `Player` flag set, owns itself, as in LambdaMOO, starts in `$player_start` (Section 12.1), which is also its `home`, and gets a row in `players` (Section 5) holding its argon2id password hash and the default object quota (Section 12.5).
+- **Budget for strangers.** A player created through open registration starts with the daily inference budget `self_registered_daily_budget`, which defaults to 0. With no budget, every NL method that player invokes runs its fallback rule or refuses (Section 12.5), so a stranger can explore the mechanical world without spending the operator's money until a wizard raises the budget with `@budget`. A player created by `@make-player` starts with the ordinary default.
+- **Names.** A player's name is one word of letters, digits, `-`, and `_`, from 2 to 20 characters long, not starting with a digit, and not `me` or `here`, which the parser treats as words of its own. It must differ, ignoring case, from every other player's name and aliases, because `connect`, `page`, and `whisper` find players by name.
+- **Passwords.** `@password <old> <new>` changes one's own password, and the wizard command `@newpassword <player> <new>` resets another player's. Passwords are hashed with argon2id (Section 13.4), and neither a password nor its hash is ever written to the `events` log, the `executions` log, or a snapshot.
+- **Left for later.** Guest characters, email verification, and what happens to a player's `players` row when the player object is recycled are not yet designed.
+
 Output is line-oriented text with optional ANSI color, negotiated by a `@set colour=on` preference rather than terminal sniffing. Text is wrapped to a per-session width (`@set width=`), because a paragraph of genie narration wrapped at 80 columns by a server that assumed 132 is a bad first impression. The session layer is the only code that knows about terminals — everything inward deals in structured events.
 
 **Latency needs narrating.** An NL invocation takes seconds, and a silent terminal reads as a hung connection. On dispatching an inference the session prints an immediate deterministic beat — *"You rub the lamp..."* — drawn from the method's signature, then the interpreter's own prose when it lands. This is honest (something *is* happening), it costs nothing, and it converts dead air into pacing. A client that has negotiated a richer protocol may get a structured "thinking" indication instead.
@@ -1512,15 +1523,16 @@ Building is a first-class play activity, as in LambdaMOO, and Section 11.1's Pro
 
 ### 12.1 The core prototypes
 
-The bootstrap database ships wizard-owned, fertile, frozen prototypes: `#1` root object, `#3` generic room, `#4` generic exit, `#5` generic thing, `#6` generic container (open/close/lock, mechanical, well-tested), `#7` generic player, `#8` generic NPC (an `on_hear` hook answering in a personality defined by a `persona` property). Players build by parenting from these, inheriting sane behavior and overriding what they wish. Alongside them it ships `#0`, the system object, `#2`, the first wizard, and the in-world agents `#9` through `#13` (Section 11).
+The bootstrap database ships wizard-owned, fertile, frozen prototypes: `#1` root object, `#3` generic room, `#4` generic exit, `#5` generic thing, `#6` generic container (open/close/lock, mechanical, well-tested), `#7` generic player, `#8` generic NPC (an `on_hear` hook answering in a personality defined by a `persona` property). Players build by parenting from these, inheriting sane behavior and overriding what they wish. Alongside them it ships `#0`, the system object, `#2`, the first wizard, the in-world agents `#9` through `#13` (Section 11), and `#14`, the first room, where new players start.
 
-**The bootstrap hierarchy (decided Dec 14, 2026).** Objects `#-1` through `#13` are related by inheritance as follows, with each object's `$name` (see below) in parentheses:
+**The bootstrap hierarchy (decided Dec 14, 2026).** Objects `#-1` through `#14` are related by inheritance as follows, with each object's `$name` (see below) in parentheses:
 
 ```
 #-1   nowhere
 └── #1    root object ($root)
     ├── #0    system object
     ├── #3    generic room ($room)
+    │   └── #14   the first room ($player_start)
     ├── #4    generic exit ($exit)
     ├── #5    generic thing ($thing)
     │   ├── #6    generic container ($container)
@@ -1541,6 +1553,7 @@ The bootstrap database ships wizard-owned, fertile, frozen prototypes: `#1` root
 - **`#6` descends from `#5`**, because a container is a thing that can hold things, so it inherits `take`, `drop`, and `give` and adds open, close, and lock. It also overrides `accept`, which it inherits from `#1` as a refusal, to accept while it is open (Section 4.3); `#3` and `#7` override `accept` to accept everything.
 - **`#8` descends from `#5`, not from `#7`.** An NPC is a thing that talks, not a player: it never connects, has no password or session, and does not hold the `Player` flag, which is set on each object rather than inherited. A builder who wants an NPC called "she" or "they" sets its `pronouns` (Section 4.5, Templates).
 - **The agents descend from `#5`, not from `#8`.** Their behavior comes from their own methods (Section 11.3), and inheriting `#8`'s `on_hear` hook would spend an inference on every `say` in their room unless each agent overrode it.
+- **`#14` is a place, not a prototype (decided Dec 17, 2026).** It is an ordinary room, a child of `#3`, and it is neither fertile nor frozen, so a wizard can describe and furnish it like any other room. `$player_start` names it, so new players appear there and make it their `home` (Section 9.2, "Accounts"), and `#2` starts there too. A wizard can send new players elsewhere by changing `#0.player_start`.
 - **`#0` descends from `#1`** and sits nowhere (its location is `#-1`). It is neither fertile nor a prototype; its job is described next.
 
 **The system object and `$name` (decided Dec 14, 2026).** As in LambdaMOO, `#0` is the system object, and `$foo` means the object stored in the property `#0.foo`. Builders write `@create $container` without needing to know that the generic container is `#6`, and a wizard can replace a prototype for every future use by changing one property. The rules:
@@ -1551,7 +1564,7 @@ The bootstrap database ships wizard-owned, fertile, frozen prototypes: `#1` root
 - **Only wizards write `#0`.** One change to a property of `#0` redirects every `$name` that uses it, in every method in the world, so the engine refuses a write to any property of `#0` by anyone but a wizard, whatever that property's permission bits say.
 - **Object references only, for now.** LambdaMOO also kept server options on `#0`. In NL-MOO those stay in the operator's configuration file (Section 14.4), so every property of `#0` holds an object reference.
 
-The bootstrap database defines `$root` (`#1`), `$room` (`#3`), `$exit` (`#4`), `$thing` (`#5`), `$container` (`#6`), `$player` (`#7`), `$npc` (`#8`), `$programmer` (`#9`), `$librarian` (`#10`), `$cartographer` (`#11`), `$curator` (`#12`), `$guide` (`#13`), and `$nothing` (`#-1`).
+The bootstrap database defines `$root` (`#1`), `$room` (`#3`), `$exit` (`#4`), `$thing` (`#5`), `$container` (`#6`), `$player` (`#7`), `$npc` (`#8`), `$programmer` (`#9`), `$librarian` (`#10`), `$cartographer` (`#11`), `$curator` (`#12`), `$guide` (`#13`), `$player_start` (`#14`), and `$nothing` (`#-1`).
 
 The shipped prototypes are **mechanical wherever possible**. This is not only about cost: it means the world's baseline behavior is deterministic, testable, and identical every time, with interpretation reserved for the things players actually build.
 
@@ -1590,7 +1603,7 @@ A fourth is worth teaching once a builder has been bitten: **if it never decides
 - **Object quota** (default 20, wizard-adjustable) bounds database growth per player, as in LambdaMOO. The quota is the most objects a player may own at once, stored only in `players.quota` and shown as the read-only `quota` property (Section 4.1). How many a player owns now is not stored anywhere: the server counts the live objects whose owner is that player, not counting the player object itself. Creating an object therefore uses one unit, and recycling one gives it back, with no counter that could drift from the truth. A wizard changes a player's quota with `@quota`, and anyone may see their own with `@quota` alone.
 - **Inference budget per invocation** (Section 8.5) bounds the cost of any single action.
 - **Hook rate limits** (default 6/minute per object, burst 3, plus a per-room cap) bound the ambient cost of a busy room, and the **hook depth limit** (default 4) stops hooks from firing each other forever (Section 4.3, "Hooks firing hooks").
-- **Per-player daily inference budget** bounds a player's total spend. It also pays for the hooks on that player's objects; hooks on wizard-owned objects draw on a separate **world budget** set by the operator (Section 4.3, "Who pays for a hook"). On exhaustion, `routine` and `normal` actions degrade to mechanical behavior with a terse note (the method's fallback rule, or the nearest ancestor's rule, or a refusal; Section 4.3), while `high`-care actions queue rather than downgrade — care is never traded for latency, because the whole point of `high` is that the outcome matters.
+- **Per-player daily inference budget** bounds a player's total spend. A player created through open registration starts at `self_registered_daily_budget`, 0 by default, until a wizard raises it (Section 9.2, "Accounts"). It also pays for the hooks on that player's objects; hooks on wizard-owned objects draw on a separate **world budget** set by the operator (Section 4.3, "Who pays for a hook"). On exhaustion, `routine` and `normal` actions degrade to mechanical behavior with a terse note (the method's fallback rule, or the nearest ancestor's rule, or a refusal; Section 4.3), while `high`-care actions queue rather than downgrade — care is never traded for latency, because the whole point of `high` is that the outcome matters.
 - **Builder budget** is metered separately from play budget, so a long `@program` session doesn't cost someone their evening.
 
 Wizards see per-player and per-object cost in `@usage`, which is also the Curator's (Section 11.2) primary input.
@@ -1666,7 +1679,7 @@ moosd/
 ├── internal/session/     // TCP/TLS listener, line protocol, parser (Sec 9),
 │   ├── parse.go          // Stage 1: the deterministic grammar
 │   └── render.go         // Templates for mechanical and event prose
-└── internal/bootstrap/   // Ships the #0-#13 prototype and agent database
+└── internal/bootstrap/   // Ships the #0-#14 prototype and agent database
 ```
 
 Note what is absent relative to a distributed design: no MCP endpoint, no sampling relay, no poll/submit tools, no audit worker, no reputation store, no peer-routing policy, no skill package. That absence is the point.
@@ -1710,7 +1723,7 @@ type Validator interface {
 
 ### 14.4 Configuration
 
-`moosd.toml`: listen addresses and TLS; Anthropic API key; the per-care-level model map; default quotas, budgets, and rate limits; hook rate limits; the hook depth limit (`hook_depth_limit`, default 4; Section 4.3); parser stage-2 enable; retention windows; and a `mechanical_only` panic switch that disables all inference and runs the world on mechanical methods and NL methods' fallback rules alone (Section 4.3) — the thing an operator reaches for when the API is down or the bill is alarming, and a world that still half-works with it flipped is a world with its layering right.
+`moosd.toml`: listen addresses and TLS; Anthropic API key; the per-care-level model map; default quotas, budgets, and rate limits; hook rate limits; the hook depth limit (`hook_depth_limit`, default 4; Section 4.3); account creation (`open_registration`, default off; `registration_rate_limit`, default one per network address per hour; `self_registered_daily_budget`, default 0; Section 9.2); parser stage-2 enable; retention windows; and a `mechanical_only` panic switch that disables all inference and runs the world on mechanical methods and NL methods' fallback rules alone (Section 4.3) — the thing an operator reaches for when the API is down or the bill is alarming, and a world that still half-works with it flipped is a world with its layering right.
 
 ---
 
