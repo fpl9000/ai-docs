@@ -1055,7 +1055,8 @@ The value of this separation is easiest to see by asking what happens when thing
 // never widen it: a contract claiming the right to write #999.gold is
 // meaningless unless the method's owner could write #999.gold anyway.
 type EffectContract struct {
-    Writes   []WriteRule // {Prop: selector, Type: JSON type, Range: optional}
+    Writes   []WriteRule // {Prop: selector, Type: JSON type, Range: optional,
+                         //  Tolerance and Compare: optional, Section 7.5}
     Moves    []MoveRule  // {Object: selector, To: []selector}
     Creates  []CreateRule// {Parent: selector, Max: int}: objects one execution
                          // may create, and from which parents. Section 7.3.
@@ -1146,6 +1147,8 @@ Applied to every effects document, from any source, with no exceptions:
 
 A document failing steps 1–4 is rejected atomically and logged. The player sees an in-world fizzle; the *object's owner* additionally sees a diagnostic, because they are the one who can fix it. A player poking at someone else's broken lamp should not be shown a stack trace, and its builder should not have to hear about the bug secondhand.
 
+**What the player sees (decided Dec 18, 2026).** Every fizzle shows the player whose command failed the `fizzle_msg` of the object whose method they invoked, whatever the cause: a rejected document, an evaluation error in a rule, a timeout, a snapshot still stale after its one re-execution (Section 6), or a `high`-care divergence (Section 7.5). `fizzle_msg` is a message template (Section 4.5, "Templates") defined on `#1` as "Nothing seems to happen.", so every object has it, and a builder overrides it to suit the object, as with a lamp's "{the(this)} sputters oddly." It goes only to that player, never to the room, so a failure is not announced to bystanders. A refusal is not a fizzle, and shows `accept`'s message instead (Section 4.3). A hook that fizzles has no player waiting on it, so it shows nothing, and only the owner's diagnostic is written.
+
 Mechanical rules (Section 4.3) produce effects documents too, and pass through steps 2–6 identically. One enforcement path, not two: the fast path is fast because it skips the *inference*, not because it skips the *checks*.
 
 In a call tree, steps 2–4 check each run of effects against the state at its point in call order, before that run is applied to the invocation's overlay of pending writes, so no execution ever sees effects that would have been rejected. Steps 5 and 6 happen once, for the whole tree (Section 8.6).
@@ -1160,7 +1163,18 @@ In a call tree, steps 2–4 check each run of effects against the state at its p
 | `normal` | Mid-tier | None | Most NL methods: lamps, music boxes, doors with moods |
 | `high` | Strong | Second-pass check (below) | Anything zero-sum between players; anything creating objects (required by `@program` for NL methods; Section 7.3) or moving another player's property |
 
-The `high` verification pass is worth specifying, since it is the reason the level exists at all. The effects document is re-derived from the same sealed prompt with a second inference, and the two are compared on **effects and bounded discretionary values** — never on narration, which legitimately varies. Divergence beyond tolerance fizzles the execution with a builder-visible diagnostic rather than committing a coin flip. This is not defense against cheating; it is defense against a model having a bad day on the one execution that transfers your life savings. It costs two inferences on a small minority of actions.
+The `high` verification pass is worth specifying, since it is the reason the level exists at all. The effects document is re-derived from the same sealed prompt with a second inference, and the two are compared on **effects and bounded discretionary values** — never on narration, which legitimately varies. Divergence, defined below, fizzles the execution with a builder-visible diagnostic rather than committing a coin flip. This is not defense against cheating; it is defense against a model having a bad day on the one execution that transfers your life savings. It costs two inferences on a small minority of actions.
+
+**What counts as divergence (decided Dec 18, 2026).** The two passes are compared by what they would do, not by how their documents are written. The orchestrator applies each pass's effects to its own copy-on-write overlay, the one `@dryrun` uses (Section 12.4), and compares the two sets of changes, so the order of effects and repeated writes to one property do not matter. The rules:
+
+- **Exact by default.** Both passes must move the same objects to the same places, write the same set of properties, and write the same object references, booleans, lists, and maps.
+- **Numbers are exact unless the contract allows slack.** A `WriteRule` may carry `tolerance`, an absolute amount: `{"prop": "this.discount", "type": "number", "range": [0, 0.10], "tolerance": 0.02}` lets the two passes differ by up to two percentage points. There is no tolerance relative to a range, because 10% of a range of 0 to 100 coins would accept a ten-coin difference, which is exactly the zero-sum case this level exists to catch.
+- **String contents are not compared**, like narration, because two passes legitimately word a description differently. Both passes must still write the same string properties. A `WriteRule` with `"compare": "exact"` makes a string that holds state, such as a mood, compare exactly. Anything that matters to fairness belongs in a number, boolean, or object reference (Section 4.2), where it is compared.
+- **Created objects** must match in number for each parent. They are paired in the order each pass created them, and their properties are compared by the rules above.
+- **Refusals.** If both passes refuse, the refusal stands. If only one does, the passes diverge.
+- **Calls.** A second pass that makes a different tool call diverges (Section 8.4).
+- **The first pass commits.** When the passes agree, the first pass's effects and narration are committed, and the second pass's narration is discarded. The second pass is a check, not a vote.
+- **On divergence**, the execution fizzles (Section 7.4): nothing commits, the player sees the object's `fizzle_msg`, and the owner's diagnostic names the first difference found. Both passes' raw outputs are kept in the `executions` log so the owner can compare them, and the verdict is `fizzled:divergence`. Both inferences count against the budget. There is no third pass to break the tie, because a majority vote costs another inference and is still a guess.
 
 The guidance to builders is crisp and survives verbatim from the reasoning that produced integrity levels in the first place: **anything zero-sum between players belongs at `high`.** Rubbing your own lamp does not.
 
@@ -1680,7 +1694,7 @@ That the interpreter is the operator's own model changes nothing here. It is not
 
 ### 13.3 What honest confusion looks like
 
-Not every bad effects document is an attack; most are just misreadings. The system degrades to *fizzles, not corruption*: parse, contract, permission, and invariant failures reject the whole document atomically, the player sees "the lamp sputters oddly," the builder sees a diagnostic naming the violation, and the `executions` row preserves the evidence.
+Not every bad effects document is an attack; most are just misreadings. The system degrades to *fizzles, not corruption*: parse, contract, permission, and invariant failures reject the whole document atomically, the player sees the object's `fizzle_msg` (Section 7.4), such as "The lamp sputters oddly.", the builder sees a diagnostic naming the violation, and the `executions` row preserves the evidence.
 
 A world that fails safe and legibly is one amateurs can debug — a very LambdaMOO virtue, and the reason contracts stay mandatory in a design with no adversarial executor at all.
 
