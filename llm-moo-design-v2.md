@@ -3,7 +3,7 @@
 **Status:** Draft for review  
 **Author:** Claude (with Fran Litterio)  
 **Date:** 2026-07-14  
-**Last updated:** 2026-12-17  
+**Last updated:** 2026-12-18  
 **Implementation language (server):** Go  
 **Client:** Line-oriented text over TCP (telnet, SSH, or a custom client)
 
@@ -1392,7 +1392,7 @@ This ordering matters for a reason beyond cost: making `take lamp` cost an infer
 
 ### 9.2 Sessions and output
 
-One goroutine per connection. Authentication is `connect <player> <password>` against `players.pw_hash`, as in LambdaMOO; the world is playable over raw telnet, and an operator who cares about credentials in cleartext runs it behind SSH or TLS (Section 13.4).
+One goroutine per connection. Authentication is `connect <player> <password>` against `players.pw_hash`, as in LambdaMOO; the world is playable over raw telnet, and an operator who cares about credentials in cleartext turns on the SSH listener ("Connections", below) or a TLS listener (Section 13.4).
 
 **Accounts (decided Dec 17, 2026).** Wizards create accounts, and an operator may also let strangers create their own. Creating accounts matters more here than in LambdaMOO, because every player has a daily inference budget (Section 12.5), and the operator pays for every inference. Each account is therefore one more claim on the operator's bill, and a stranger who can make accounts freely can multiply that claim. The rules:
 
@@ -1406,6 +1406,18 @@ One goroutine per connection. Authentication is `connect <player> <password>` ag
 - **Left for later.** Guest characters, email verification, and what happens to a player's `players` row when the player object is recycled are not yet designed.
 
 Output is line-oriented text with optional ANSI color, negotiated by a `@set colour=on` preference rather than terminal sniffing. Text is wrapped to a per-session width (`@set width=`), because a paragraph of genie narration wrapped at 80 columns by a server that assumed 132 is a bad first impression. The session layer is the only code that knows about terminals — everything inward deals in structured events.
+
+**Connections (decided Dec 18, 2026).** The server has two listeners for players, telnet and SSH, and both lead into the same session code. The parser, per-session preferences such as `@set width=`, and the subscription to the event bus (Section 10) are identical for both, and a player is the same object with the same budgets and permissions whichever way they connected. The listeners differ only in how bytes on the wire become lines in and text out. Section 18.1's custom-client port would be a third listener of the same kind. The rules:
+
+- **Text is UTF-8 only.** Both listeners read and write UTF-8 and no other character encoding. An input byte sequence that is not valid UTF-8 is replaced with U+FFFD, the Unicode replacement character, rather than rejected, so a misconfigured client sees odd characters instead of losing its whole line. Output lines end with CR LF, and input lines may end with CR LF, CR NUL, or a bare LF, because telnet clients differ.
+- **Telnet option negotiation is minimal.** Telnet lets either end offer or request optional features with IAC byte sequences. The server refuses every option, answering `DO` with `WONT` and `WILL` with `DONT`, except NAWS, the window-size option of RFC 1073. It asks for NAWS by sending `IAC DO NAWS` when a client connects, and a client that agrees reports its window size then and again whenever the window changes. The telnet layer strips all negotiation bytes before the parser sees a line, including sequences split across two reads. Options that MUD clients use, such as GMCP, MSDP, and MCCP compression, are refused for now.
+- **Window size sets the default wrap width.** A width reported by NAWS, or by SSH as described below, becomes the session's wrap width unless the player has set one explicitly with `@set width=`, which always wins. A reported width of 0 means the client does not know its width and is ignored. With no report and no setting, the width is 80 columns.
+- **SSH carries the same plain text.** The SSH listener is built on `golang.org/x/crypto/ssh`, the Go project's own SSH package, and needs no client beyond a stock `ssh` program, which Windows 10 and later include. It accepts one interactive session per connection and refuses everything else SSH can do, including running commands, subsystems such as SFTP, and port and agent forwarding, so an SSH login grants nothing that a telnet login does not.
+- **SSH login is by password.** The SSH user name is the player name and the SSH password is the player's password, checked against the same argon2id hash in `players` that `connect` uses (Section 5). A player types `ssh fran@moo.example.net -p 2222` and is connected without a `connect` line. Login by public key is left for later, because it needs a table of keys and a command to add one. Open registration ("Accounts", above) happens only at the telnet login prompt, because SSH has already settled which player is logging in before the session starts.
+- **SSH terminals get line editing in the server.** An interactive `ssh` client asks for a pseudo-terminal and then sends raw keystrokes, so the server must echo characters and handle backspace, the arrow keys, and command history itself. It does this with `golang.org/x/term`, whose line editor also redraws the player's half-typed line when output arrives, which a telnet client cannot do. The pseudo-terminal request carries the window width, and SSH sends a message on every resize. A client that asks for no pseudo-terminal, such as `ssh -T` or a script, gets plain lines with no echo, as on telnet.
+- **The host key is made once.** On first start the server generates an Ed25519 host key and saves it at the path named by `ssh_host_key`, so that returning players' clients do not warn that the host key has changed.
+- **Banners appear on both.** Any login banner, such as an AGPLv3 notice with a link to the server's source, is shown at the telnet login prompt and at the start of every SSH session.
+- **Configuration.** `telnet_listen` defaults to port 8888, the port in Section 1.2's example. `ssh_listen` is empty by default, which leaves SSH off, and an operator turns it on with an address such as `:2222`. Section 14.4 lists the keys.
 
 **Latency needs narrating.** An NL invocation takes seconds, and a silent terminal reads as a hung connection. On dispatching an inference the session prints an immediate deterministic beat — *"You rub the lamp..."* — drawn from the method's signature, then the interpreter's own prose when it lands. This is honest (something *is* happening), it costs nothing, and it converts dead air into pacing. A client that has negotiated a richer protocol may get a structured "thinking" indication instead.
 
@@ -1623,7 +1635,7 @@ Centralizing inference deletes the largest threat of a distributed design — a 
 | Malicious builder | Method body as attack payload | Contract is the blast radius; owner-authority checks; lint; wizard freeze/recycle |
 | Cost exhaustion / DoS | Hook storms, deep call trees, `@program` abuse | Inference budgets, hook rate limits, per-player budgets, priority queue (15.4) |
 | Griefing and social attacks | As in every MOO since 1990 | Ownership, `@report`, wizard tools, the event log as evidence |
-| Credential theft | Cleartext telnet | Deploy behind SSH/TLS (13.4) |
+| Credential theft | Cleartext telnet | SSH or TLS listener (9.2, 13.4) |
 
 ### 13.2 Prompt injection: world content is radioactive
 
@@ -1643,7 +1655,7 @@ A world that fails safe and legibly is one amateurs can debug — a very LambdaM
 
 ### 13.4 Transport
 
-Telnet is cleartext, and `connect fran hunter2` crossing the open internet in the clear is a 1993 tradition worth breaking. The server listens on plain TCP for local and testing use, and operators are expected to expose it via TLS (`moosd` supports a TLS listener directly) or SSH. Passwords are hashed with argon2id. A custom client, if one is ever built, uses TLS by default. Section 17.2 notes the client question is open.
+Telnet is cleartext, and `connect fran hunter2` crossing the open internet in the clear is a 1993 tradition worth breaking. The server listens on plain TCP for local and testing use, and operators are expected to expose it through the server's own SSH listener (Section 9.2) or its TLS listener. Passwords are hashed with argon2id. A custom client, if one is ever built, uses TLS by default. Section 17.2 notes the client question is open.
 
 ---
 
@@ -1676,7 +1688,7 @@ moosd/
 │                         // Cartographer, Curator, Guide) -- data, not code
 ├── internal/bus/         // Event bus: per-session bounded queues, seq numbers,
 │                         // per-room and per-player ring buffers
-├── internal/session/     // TCP/TLS listener, line protocol, parser (Sec 9),
+├── internal/session/     // TCP/TLS and SSH listeners, line protocol, parser (Sec 9),
 │   ├── parse.go          // Stage 1: the deterministic grammar
 │   └── render.go         // Templates for mechanical and event prose
 └── internal/bootstrap/   // Ships the #0-#14 prototype and agent database
@@ -1723,7 +1735,7 @@ type Validator interface {
 
 ### 14.4 Configuration
 
-`moosd.toml`: listen addresses and TLS; Anthropic API key; the per-care-level model map; default quotas, budgets, and rate limits; hook rate limits; the hook depth limit (`hook_depth_limit`, default 4; Section 4.3); account creation (`open_registration`, default off; `registration_rate_limit`, default one per network address per hour; `self_registered_daily_budget`, default 0; Section 9.2); parser stage-2 enable; retention windows; and a `mechanical_only` panic switch that disables all inference and runs the world on mechanical methods and NL methods' fallback rules alone (Section 4.3) — the thing an operator reaches for when the API is down or the bill is alarming, and a world that still half-works with it flipped is a world with its layering right.
+`moosd.toml`: listen addresses and TLS; Anthropic API key; the per-care-level model map; default quotas, budgets, and rate limits; hook rate limits; the hook depth limit (`hook_depth_limit`, default 4; Section 4.3); account creation (`open_registration`, default off; `registration_rate_limit`, default one per network address per hour; `self_registered_daily_budget`, default 0; Section 9.2); the player listeners (`telnet_listen`, default port 8888; `ssh_listen`, empty and so off by default; `ssh_host_key`, the path of the SSH host key; Section 9.2); parser stage-2 enable; retention windows; and a `mechanical_only` panic switch that disables all inference and runs the world on mechanical methods and NL methods' fallback rules alone (Section 4.3) — the thing an operator reaches for when the API is down or the bill is alarming, and a world that still half-works with it flipped is a world with its layering right.
 
 ---
 
@@ -1810,7 +1822,7 @@ the spout...
 
 1. **Does this scale past friends-and-family?** The operator pays for every inference, so cost grows linearly with players while a subscription or donation model does not obviously keep up. The design is unapologetically optimized for a small world. If a large public world ever became the goal, the honest answers are: mechanize aggressively and accept a less interpretive world; charge; or revisit distributed execution — which the `Interpreter` interface (Section 14.2) deliberately leaves room for, at the cost of reintroducing the entire adversarial-executor problem. **Recommendation: do not solve this now.** Build the small world; measure real cost per player-hour; decide with data.
 
-2. **What is the client, really?** Telnet is the baseline and the compatibility guarantee. But a custom Go client could offer TLS by default, a proper input line with history, local aliasing, and a structured "thinking" indicator instead of a printed beat — without changing the server, if the protocol negotiates capabilities on connect. Whether that is worth building before the world is fun is doubtful. **Recommendation: telnet-only for the first release; design the line protocol so a capability handshake can be added without breaking it.**
+2. **What is the client, really?** Telnet is the baseline and the compatibility guarantee. But a custom Go client could offer TLS by default, a proper input line with history, local aliasing, and a structured "thinking" indicator instead of a printed beat — without changing the server, if the protocol negotiates capabilities on connect. Whether that is worth building before the world is fun is doubtful. **Recommendation: telnet-only for the first release; design the line protocol so a capability handshake can be added without breaking it.** **Dec 18, 2026:** the first release also has an SSH listener (Section 9.2, "Connections"). It carries the same plain text as telnet and needs only a stock `ssh` program, so it adds encryption without adding a client requirement.
 
 3. **How expressive should selectors get?** The selector language is deliberately tiny. Experience will show whether builders need quantified selectors ("any object in this container") and whether those can stay validatable — an unquantified contract is easy to check, and "for all X in C" is where checkability starts to erode. **Recommendation: start tiny; extend only against demonstrated need, and never past what `validate.go` can decide without an inference.** **Dec 16, 2026:** Section 7.8 now gives the formal grammar (plan item B3), and it stays tiny: contracts have no quantifiers, wizard-owned contracts get the single wildcard `*`, and fan-out over a list is allowed only in `Reads`, where it widens what an inference sees but not what it may change. This item stays open as a question about future extensions.
 
@@ -1868,14 +1880,14 @@ This section collects ideas that are deliberately deferred: they are outside the
 
 ### 18.1 Dual listeners: telnet and a custom client
 
-**What it is.** The server listens on two TCP ports at once. The first is the telnet port, which speaks the plain line-oriented protocol described in Section 9.2 and serves any telnet program or classic MUD/MOO client. The second is a custom high-numbered port that serves a purpose-built NL-MOO client with advanced terminal features. Both listeners lead into the same session manager and the same world; they differ only in how bytes on the wire become lines in and text out.
+**What it is.** The server listens on two TCP ports at once. The first is the telnet port, which speaks the plain line-oriented protocol described in Section 9.2 and serves any telnet program or classic MUD/MOO client. The second is a custom high-numbered port that serves a purpose-built NL-MOO client with advanced terminal features. Both listeners lead into the same session manager and the same world; they differ only in how bytes on the wire become lines in and text out. Section 9.2 has since added an SSH listener, which carries the same plain text as the telnet port, so the custom client would be a third listener.
 
 **Why.** Section 3.3 argues that zero client requirements is a real feature, and Section 17.2 recommends telnet-only for the first release. Both remain true: the telnet port is the compatibility guarantee, and it must keep working with nothing more than a stock telnet program. But a text world whose actions can take several seconds of inference (Section 15.1) benefits from things a raw telnet stream cannot do well, such as a real "thinking" indicator in place of the printed beat of Section 9.2, an input line that is not scrambled by output arriving while the player types, and scrollback that survives reconnection. Putting the richer protocol on its own port, rather than negotiating it on the telnet port, keeps the telnet path simple and guarantees that a classic client never receives bytes it does not understand. Section 17.2 suggested a capability handshake on connect as an alternative; a separate port is a different answer to the same question, and is the simpler of the two because neither protocol has to detect or tolerate the other.
 
 **How it fits.** Section 3.1 already makes the session manager the only component that knows about sockets, terminals, or text formatting, and everything inward of it deals in structured events. That boundary is what makes this enhancement cheap. The proposal is to split the session layer (`internal/session/`, Section 14.1) into a shared core and two front ends:
 
 - **Shared core.** Authentication (`connect <player> <password>` against `players.pw_hash`), the hybrid parser of Section 9.1, per-session preferences, and the subscription to the event bus (Section 10) are identical for both ports. A player is the same player object, with the same quotas, budgets, permissions, and event sequence numbers, whichever port they connected through. A player could even be connected through both ports at once, subject to whatever multiple-connection policy the session manager adopts for a single port.
-- **Telnet front end.** Reads and writes lines, renders events to wrapped text with optional ANSI color, and prints the latency beat. It should perform minimal, conservative telnet option negotiation (proposal): refuse or ignore options it does not implement, and optionally support NAWS (RFC 1073) so the wrap width can follow the client's window instead of requiring `@set width=`. Options that classic MUD clients use, such as GMCP or MSDP, are possible later additions but are not part of this entry.
+- **Telnet front end.** Reads and writes lines, renders events to wrapped text with optional ANSI color, and prints the latency beat. Its option negotiation is decided in Section 9.2 ("Connections"): it refuses every option except NAWS (RFC 1073), so the wrap width follows the client's window unless the player sets `@set width=`. Options that classic MUD clients use, such as GMCP or MSDP, are possible later additions but are not part of this entry.
 - **Custom-client front end.** Carries the same structured events that the event bus already produces, rather than pre-rendered text, and leaves the final rendering to the client. "Advanced terminal features" is not yet defined; candidate features (proposal) include a separate, editable input line with history; split panes for room description, conversation, and command output; a structured progress indication while an inference is pending; local aliases; and catch-up on missed events using the sequence numbers of Section 10. The wire format is open; a framed stream of JSON messages is the obvious starting point because the server already deals in JSON effects documents.
 
 **Configuration.** Both listen addresses belong in `moosd.toml` (Section 14.4), and each port should be independently enabled or disabled so that an operator can run telnet only, the custom client only, or both. The specific port numbers are proposals: the telnet port should default to a conventional MOO port (LambdaMOO's servers commonly used 7777 or 8888) rather than port 23, which requires elevated privileges on most systems, and the custom-client port should default to a fixed, documented port above 1024 so that the client knows where to connect without being told.
