@@ -1440,8 +1440,10 @@ The server reads lines and must turn them into resolved actions. LambdaMOO did t
 <verb> <object> <prep> <object> put book in chest, give lamp to Michelle
 say <text> / " <text>           say hello everyone
 emote <text> / : <text>         emote grins
-@<wizardly>                     @program, @dig, @describe, @chparent
+@<command> <arguments>          @create, @dig, @describe, @program
 ```
+
+**Built-in commands come first (decided Dec 19, 2026).** Before any of the steps below, the parser compares the first word of the line, without regard to case, with the names of the server's built-in commands (Section 9.3, "Built-in commands and methods"). If it is one of them, that built-in handles the line, and the line never reaches the method search below or stage 2, even when the built-in rejects its arguments. A method therefore never sees a line meant for a built-in: a room with a method named `@password` could not read the password a player types there, and `@program` rejects such a name anyway (Section 9.3).
 
 **How a line reaches a method (decided Dec 14, 2026).** Stage 1 follows LambdaMOO's parser, with two additions: verb aliases of several words, and articles that do not get in the way of matching. Method names, aliases, and signatures are defined in Section 4.3, "Names and signatures."
 
@@ -1497,7 +1499,35 @@ Output is line-oriented text with optional ANSI color, negotiated by a `@set col
 
 Perception and action commands are the classics — `look`, `examine`, `inventory`, `who`, `take`, `drop`, `give`, `put`, `open`, `go`/`north`, `say`, `emote`, `whisper`, `page`. Most are mechanical methods on the shipped prototypes (Section 4.3; Section 12.1 puts the four speech commands on the generic player `#7`), not special server commands, so a builder can override `open` on their own puzzle box and the parser needs no changes at all. This is LambdaMOO's uniformity, preserved.
 
-The `@`-commands are administrative and builder-facing: `@create`, `@dig`, `@describe`, `@program` (Section 11.1), `@methods`, `@show`, `@set`, `@pronouns`, `@chparent`, `@recycle`, `@perms`, `@quota`, `@dryrun`, and the wizardly `@freeze`, `@chown`, `@budget`, `@tier`.
+**Built-in commands and methods (decided Dec 19, 2026).** The `@`-commands are administrative and builder-facing, and the ones the server ships are **built-in commands**: Go code in the server, not methods on objects. Commands about how an object behaves, such as `take` and `open`, stay methods, as the paragraph above says. The shipped `@`-commands are built-ins for two reasons:
+
+- **They act with the typing player's authority.** A method acts with its owner's authority (Section 4.4), and the shipped prototypes are owned by `#2`, a wizard. A builder command written as a method on `#7` would therefore act with wizard rights for every player who typed it, unless each such method repeated the permission rules of Section 4.4 by hand in its guards. That is how LambdaCore's commands worked, and it is where many of their security holes came from. A built-in checks the typing player against Section 4.4 directly, with the same code in `perms.go` (Section 14.1) that every other permission check uses.
+- **Many do things that no effect can express.** Changing an object's parent or permission bits, recycling an object, printing a method's body, saving a method, and running a dry run (Section 12.4) are operations of the engine, not effects of Section 7.3. Adding effect ops for them would widen what the validator has to reason about for every method in the world.
+
+A built-in has no contract and produces no effects document, so the validator of Section 7.4 does not see it; that section's "one enforcement path" is about methods. A built-in runs on the writer goroutine (Section 6), in the same step that matches the object names in its arguments, and commits like any other transaction, so its changes are stamped, persisted, and recorded in the `events` log like a method's. No code can reach a built-in: a `call` names a method, stage 2 of the parser resolves a line only to a method (Section 9.1), and a `propose` holds only effects and `save_method` (Section 11.3). A built-in runs only when a connected player types its name as the first word of a line.
+
+The shipped built-ins, and who may use them:
+
+| Built-in | Who may use it | What it is for |
+| --- | --- | --- |
+| `@create`, `@dig`, `@describe`, `@set`, `@pronouns`, `@chparent`, `@recycle`, `@perms` | Every player, on whatever Section 4.4 lets them change | Building (Section 12.2); `@set width=` and `@set colour=` change only the player's own session (Section 9.2) |
+| `@show`, `@methods` | Every player, subject to `r` bits | Reading other people's work |
+| `@program` | Every player | Starting the Programmer conversation (Section 11.1) |
+| `@dryrun` | Every player | Trying a method without committing anything (Section 12.4) |
+| `@quota` with no arguments | Every player | Showing the player's own quota (Section 12.5) |
+| `@password` | Every player | Changing one's own password (Section 9.2) |
+| `@make-player`, `@wizard`, `@unwizard`, `@newpassword` | Wizards only | Accounts (Section 9.2) |
+| `@chown`, `@freeze` | Wizards only | Ownership and the `frozen` flag (Sections 4.1 and 4.4) |
+| `@quota` naming a player, `@budget`, `@tier`, `@usage` | Wizards only | Quotas, budgets, model tiers, and cost reports (Sections 7.5 and 12.5) |
+| `@program/raw` | Wizards only | Installing a method's body, contract, and reads directly (Section 4.5) |
+
+The arguments of `@tier` and `@freeze` are not yet defined. `@report`, which Section 13.1 lists against griefing, is not designed yet; when it is, it will be a built-in open to every player, so that a hostile room cannot intercept a complaint about itself.
+
+**How wizard-only commands are enforced.** Each wizard-only built-in begins by reading the `Wizard` flag on the typing player's own object, which is the only record of wizardhood (Section 4.1). It reads the flag on the writer goroutine when the command runs, so a player whose flag was cleared a moment earlier is refused. If the flag is clear, the player sees "Only wizards may do that." and nothing else happens: nothing changes, and no inference is spent. The check is in the built-in's Go code, not on any object, so no builder can override it, extend it, or reach around it, and because no code can run a built-in, the only way to use one is to be a wizard and type it. Beyond that check, a wizard-only built-in follows the same rules as the others; a wizard already passes every check of Section 4.4.
+
+**No programmer bit, for now.** LambdaMOO also had a programmer bit, set by wizards, that limited who could write code. NL-MOO has none: any player may use `@program`, as goal 2 (Section 1.2) promises. Whether and how to limit programming is left open as Section 17, item 14.
+
+**Builders' own `@`-commands.** A builder may add `@`-commands of their own as ordinary methods. A method's name or alias may start with `@`, and the parser treats it like any other name, so a builder can give their own player object an `@tidy` method. Such a method runs with its owner's authority and under its contract, like any method. `@program` rejects a method whose name or alias is the name of a built-in, because the parser would never send it a typed line (Section 9.1); if a later version of the server adds a built-in whose name an existing method already uses, the built-in wins. Moving a shipped command into a method later would need two things this design does not have: effects for the engine operations listed above, and a way for a method to act with the typing player's authority.
 
 `@pronouns` sets the player's own pronoun set, from a preset such as `@pronouns she/her` or as five custom forms such as `@pronouns xe/xem/xyr/xyrs/xemself` (Section 4.5, Templates); the other text properties are set with `@set`.
 
@@ -1540,7 +1570,7 @@ This matters architecturally. A conventional design would put the building assis
 
 ### 11.1 The Programmer (#9)
 
-`@program <object>.<method>` does not open a line editor. It starts a conversation with the Programmer:
+`@program <object>.<method>` does not open a line editor. It is a built-in command (Section 9.3), and all it does is start a conversation with the Programmer, whose own methods do the rest:
 
 ```
 > @program lamp.rub
@@ -1775,6 +1805,7 @@ moosd/
 │                         // per-room and per-player ring buffers
 ├── internal/session/     // TCP/TLS and SSH listeners, line protocol, parser (Sec 9),
 │   ├── parse.go          // Stage 1: the deterministic grammar
+│   ├── builtins.go       // Built-in @-commands and the wizard check (Sec 9.3)
 │   └── render.go         // Templates for mechanical and event prose
 └── internal/bootstrap/   // Ships the #0-#14 prototype and agent database
 ```
@@ -1943,6 +1974,8 @@ the spout...
 12. **Return values.** *(Added Dec 10, 2026.)* A caller sees its callee's result (`ok` or `refuse`, with a reason) and the callee's effects on the world (Section 8.6), but a callee cannot compute a value and hand it back the way a MOOcode verb returns one. A price lookup, a dice roll, or a "may this player do X?" check therefore has to be done by reading properties directly, or by having the callee write its answer into a property that the caller then reads, which works but leaves clutter in the world. Adding return values would mean deciding how an NL method declares and types what it returns, how the validator checks it, and how a rule refers to it (most likely as `result.value` inside `then` branches). **Recommendation: wait until the shipped prototypes or early builders show a real need.**
 
 13. **Is the call graph static?** *(Added and decided Dec 17, 2026.)* Section 8.2 used to say that the call graph is known before any inference, because `Calls` rules are declared in contracts, and Section 4.5 relied on that to decide, before a rule tree ran, whether it would stay on the writer goroutine. On review, the graph is not static: call targets are selectors resolved through the world's state and the parent chain, and dynamic targets are known only when the call happens. Two ways of keeping a graph were weighed, maintaining it incrementally as methods and objects change, or recomputing it whenever it is needed, and the decision is to rely on neither. Edges are resolved when needed; every rule tree starts on the writer goroutine and is rerun in the orchestrator only if it actually reaches an NL method; and `@program`'s cycle check, its warnings about NL callees, and its check on fallback rules are aids for builders, backed by the run-time limits (Sections 4.5 and 8.2).
+
+14. **Who may program?** *(Added Dec 19, 2026.)* The design has no programmer bit, so any player may use `@program` (Section 9.3), as goal 2 (Section 1.2) promises when it says that "any player may build objects and give them behavior by writing prose." LambdaMOO limited programming with a programmer flag that wizards set. Without a limit, every player's `@program` conversations spend inference from their builder budget (Section 12.5), and every method they save may spend inference whenever it is invoked. A player created through open registration starts with a daily inference budget of 0 (Section 9.2, "Accounts"), but the design does not yet say whether that player's builder budget also starts at 0. Fran suggested, as a possibility, defining `@program` on a `$wizard` prototype so that only wizards can program. That needs pieces the design does not have: there is no `$wizard` prototype in the bootstrap hierarchy (Section 12.1), `@program` is now a built-in rather than a method, and `@wizard` would have to change a player's parent as well as their flag. It would also conflict with goal 2 as written, unless that goal is revised. Other ways to limit programming include a flag that wizards set, as in LambdaMOO, and relying on budgets alone. **Open.** Fran prefers to work out an in-world mechanism for limiting access to `@program` later.
 
 ---
 
