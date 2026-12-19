@@ -462,8 +462,9 @@ type Outcome struct {
 
 // EffectTmpl is an effects-document entry whose object, destination and
 // value are filled in when the rule is evaluated. Version 1 supports the
-// four ops that effects documents define (Section 7.3): set_prop, move,
-// call, which invokes another method (see "Calls" below), and create.
+// four ops that every effects document may hold (Section 7.3): set_prop, move,
+// call, which invokes another method (see "Calls" below), and create. The
+// agents' propose (Section 11.3) is not available to rules.
 type EffectTmpl struct {
     Op    string          `json:"op"`              // "set_prop" | "move" | "call" |
                                                   // "create"
@@ -1065,6 +1066,8 @@ type EffectContract struct {
                          // "iobj", "this.owner", "#412", ...). Section 7.3.
     Calls    []CallRule  // {Object, Method} other methods invocable (Section 8)
     Random   bool        // May the method consume server-supplied randomness?
+    Proposes bool        // May it emit a propose effect? Only on a
+                         // wizard-owned method (Section 11.3).
 }
 ```
 
@@ -1571,6 +1574,17 @@ Agents are conversational, which means they need something objects don't: a **se
 This is handled by giving agent methods an optional `conversation` binding — a bounded, session-scoped, non-persistent message history the orchestrator maintains and includes in the sealed prompt after the fixed preamble (preserving the cache prefix). It expires with the session or after an idle timeout. It is *not* world state: it lives in memory, is never committed, and an agent that needs to remember something must write it to a property like anything else, where it is subject to the same contract enforcement. The distinction is worth the sentence it costs: conversation is scratch space, properties are the world.
 
 Agents get one non-standard capability: a contract may include a `propose` effect, which does not mutate the world but presents a diff to the player for confirmation. `@program`'s "Save it?" is a `propose`. This keeps agents advisory by construction — the Programmer *cannot* write a method the builder hasn't accepted, and that guarantee is enforced by the validator rather than by the agent's good manners.
+
+**The `propose` effect (decided Dec 18, 2026).** This settles plan item B7. A proposal is a bundle of changes that an agent may draft but never make. The player it is talking to sees the bundle and says yes or no, and on a yes the changes are made as the player's own act. The rules:
+
+- **Shape.** `{ "op": "propose", "summary": "Save lamp.rub", "effects": [ ... ] }`. The inner `effects` are ordinary effects (`set_prop`, `move`, `create`; Section 7.3), plus one op that only a proposal may hold: `save_method`, which carries the object and name of a method and its new body, contract, reads, care level, and rule, in the form of a `methods` row (Section 5). `summary` is one line shown to the player. A document may hold at most one `propose`, which may stand beside the agent's own effects and messages.
+- **Who may propose.** A contract may set `Proposes` (Section 7.2) only on a method owned by a wizard, which in practice means the agents `#9` through `#13` (Section 12.1). The validator rejects a `propose` from any other method, and a mechanical rule cannot emit one at all.
+- **What the validator does with it.** It checks the proposal's structure and that the contract sets `Proposes`, and then holds the proposal as pending for the player's session instead of committing it. Nothing in a proposal touches the world, so an agent stays advisory however it is instructed.
+- **What the player sees.** The session shows the summary and a diff: the old and new value of each property, a line-by-line diff of a method's body and of its contract, and each move or creation in words. Then it asks "Save it? (yes/no)".
+- **Confirming.** The player's next line answers. `yes` accepts and `no` declines; any other line cancels the proposal and is then parsed as an ordinary command. A session holds at most one pending proposal, and a new one replaces it. A proposal expires after 10 minutes or when the session ends, and it is never stored in the database.
+- **Whose authority.** An accepted proposal runs as a new invocation by the confirming player, with the player's own authority, not the agent's. Every permission check of Section 7.4 is made against the player, and a `save_method` passes the same save-time checks as `@program/raw` (Section 4.5), with the player as the method's owner unless the method already exists. This matters because the agents are wizard-owned: a proposal committed with their authority could change anything in the world.
+- **If the world changed meanwhile.** An accepted proposal is validated again against the world as it stands at confirmation. If it no longer passes, nothing commits, and the player is told which change failed and why, so the agent can draft a new proposal.
+- **The record.** An accepted proposal is logged in `events` and `executions` like any other invocation, with the player as its invoker. A saved method's `method_versions` row (Section 5) names the player in `saved_by`.
 
 ---
 
