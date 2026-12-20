@@ -403,7 +403,7 @@ The signature constrains only typed commands. When code calls a method (a `call`
 
 The permission model is deliberately a close copy of LambdaMOO's, because thirty years of MOO administration proved it is the right size — small enough to explain in a paragraph, rich enough to run a society:
 
-- Every object, property, and method has an **owner**. Owners may read, write, and recycle their own things regardless of permission bits.
+- Every object, property, and method has an **owner**. Owners may read, write, and recycle their own things regardless of permission bits. Only an object's owner or a wizard may add a property to it, as with LambdaMOO's `add_property()`; a `set_prop` that names a property the object does not have adds it (Section 7.8), owned by the object's owner (decided Dec 19, 2026).
 - **Permission bits** grant access to *everyone else*: `r`ead and `w`rite on properties, e`x`ecutable on methods, which governs calls from code only (see "Who may call a method" below), `f`ertile on objects.
 - **Wizards** bypass all checks and may `@chown`, freeze, or recycle anything. Wizardhood is a flag on the player object, settable only by another wizard (and by the server bootstrap for #2, the archwizard).
 - A method executes **with the authority of its owner**, not its caller — LambdaMOO's rule, and an essential one. If Fran's vending machine moves a soda from the machine to a buyer, that move is permission-checked against *Fran's* rights over the machine and the soda; the buyer needs no rights at all. This is what makes rich interactions between strangers' objects possible.
@@ -465,7 +465,7 @@ Whether a method is a command or a helper is therefore said by three separate th
 
 **When the player lacks the right.** Under `RunsAs`, a failed permission check in Section 7.4, step 3, means the player may not do what they asked, not that the method is broken. So it makes the execution a refusal, as `accept`'s refusal does: nothing commits, the player sees a message that names what they may not change, such as "You may not change the description of the brass lamp." or "You have no quota left.", and the owner receives no diagnostic. Every other failure, of parsing, of the contract, of an invariant, or of a call, is still a rejection with a fizzle and a diagnostic (Section 7.4).
 
-The shipped example is `@describe`, a mechanical method on `#7` (Section 9.3, "Built-in commands and methods"). The `executions` log needs no new column for any of this: `RunsAs` is part of the pinned method version's contract, and the typing player is in the row's `inputs` (Section 5).
+The shipped examples are `@describe`, `@create`, `@set`, and `@pronouns`, mechanical methods on `#7` (Section 9.3, "The four command methods"). The `executions` log needs no new column for any of this: `RunsAs` is part of the pinned method version's contract, and the typing player is in the row's `inputs` (Section 5).
 
 ### 4.5 Mechanical rules
 
@@ -479,7 +479,7 @@ Section 4.3 describes a mechanical method informally as "guard conditions over p
 
 1. **One JSON value.** A rule is stored in the `rule` column of the `methods` table (Section 5) as a single JSON object, so the schema needs no change.
 2. **One enforcement path.** Evaluating a rule produces an effects document of exactly the shape an NL inference produces (Section 7.3), which then passes through validator steps 2–6 (Section 7.4) unchanged. A rule is never trusted merely because it is deterministic Go.
-3. **Statically checkable.** At save time, `@program` can prove that every effect a rule could ever produce is covered by the method's `EffectContract`, using only the rule and the contract, with no inference and no world state. This is what Section 17 item 9 asks of `validate.go`.
+3. **Statically checkable.** At save time, `@program` can prove that every effect a rule could ever produce is covered by the method's `EffectContract`, using only the rule and the contract, with no inference and no world state. This is what Section 17 item 9 asks of `validate.go`. Since Dec 19, 2026, a rule may compute a `set_prop`'s object and property name and a `create`'s name, but only where a contract wildcard covers whatever the computation might return, so the proof stays a comparison of text (see "Computed names" below).
 4. **Bounded evaluation.** The language is deliberately not Turing-complete: no loops, no recursion, no user-defined functions, no variables that can be reassigned, and no quantifiers over sets. Every evaluation finishes in time proportional to the size of the rule and of the lists it touches, so a rule can run on the world-writer goroutine without any risk of stalling it.
 5. **Readable.** LambdaMOO's culture of reading other people's verbs (Section 9.3) should survive. A rule printed by `@show` should be understandable by a builder who has never seen the grammar.
 6. **Writable by both audiences.** The Programmer agent (Section 11.1) generates rules when it "mechanizes" a method, and wizards write the shipped prototypes' rules by hand (and, until the Programmer exists, through `@program/raw`). The format must be easy for a language model to emit correctly and for a person to type.
@@ -528,10 +528,14 @@ type Outcome struct {
 type EffectTmpl struct {
     Op    string          `json:"op"`              // "set_prop" | "move" | "call" |
                                                   // "create"
+    ObjExpr Expr          `json:"obj_expr,omitempty"` // set_prop only: a computed
+                                                  // object instead of obj (see
+                                                  // "Computed names" below).
     Obj   Selector        `json:"obj,omitempty"`   // The object changed, moved, or
                                                   // whose method is called. Not
                                                   // used by create.
-    Prop  string          `json:"prop,omitempty"`  // set_prop: a literal property name.
+    Prop  string          `json:"prop,omitempty"`  // set_prop: a literal property name...
+    PropExpr Expr         `json:"prop_expr,omitempty"` // ...or a computed one.
     Value json.RawMessage `json:"value,omitempty"` // set_prop: a literal JSON value...
     Expr  Expr            `json:"expr,omitempty"`  // ...or a computed one; exactly one.
     To    Selector        `json:"to,omitempty"`    // move: the destination.
@@ -545,7 +549,8 @@ type EffectTmpl struct {
                                                   // returns (see "Calls" below).
     Ref    string         `json:"ref,omitempty"`    // create: the placeholder, "#new1".
     Parent Selector       `json:"parent,omitempty"` // create: the new object's parent.
-    Name   string         `json:"name,omitempty"`   // create: the new object's name.
+    Name   string         `json:"name,omitempty"`   // create: the new object's name...
+    NameExpr Expr         `json:"name_expr,omitempty"` // ...or a computed one.
     Owner  Selector       `json:"owner,omitempty"`  // create: another owner; wizard-
                                                   // owned methods only.
 }
@@ -579,12 +584,12 @@ type Selector string // A Section 7.2 selector: "this", "caller.location", "#412
 type Result string   // "ok" | "refuse"
 ```
 
-Parsing is strict, as Section 7.4 step 1 requires of effects documents: unknown fields are rejected, `v` must be `1`, `set_prop` must carry `prop` and exactly one of `value` and `expr`, `move` must carry `to`, `call` must carry `method` and is the only op that may carry `then`, `create` must carry `ref`, `parent`, and `name` and may carry `owner` only in a wizard-owned method, and fields that do not belong to an op (a `to` on a `set_prop`, say) are errors rather than being ignored. A literal `"value": null` is legitimate and means "set the property to null"; it is distinct from omitting `value`.
+Parsing is strict, as Section 7.4 step 1 requires of effects documents: unknown fields are rejected, `v` must be `1`, `set_prop` must carry exactly one of `obj` and `obj_expr`, exactly one of `prop` and `prop_expr`, and exactly one of `value` and `expr`, `move` must carry `to`, `call` must carry `method` and is the only op that may carry `then`, `create` must carry `ref`, `parent`, and exactly one of `name` and `name_expr` and may carry `owner` only in a wizard-owned method, and fields that do not belong to an op (a `to` on a `set_prop`, say) are errors rather than being ignored. A literal `"value": null` is legitimate and means "set the property to null"; it is distinct from omitting `value`.
 
 Three design choices in these types deserve a sentence each:
 
 - **Ordered cases rather than one guard.** Almost every real verb has more than one way to fail, and each failure deserves its own message: "you already have that," "it won't budge," "it's locked." With a single guard and an else branch, the else branch cannot tell the player *which* condition failed. An ordered list of cases, tried top to bottom with the first true guard winning, is the familiar `if / else if / else` (or Lisp's `cond`) and handles this naturally.
-- **Targets are selectors, never computed.** An effect's `obj` and `to`, and a message's `scope`, are selectors in the Section 7.2 sense, whose grammar is in Section 7.8, not arbitrary expressions. Only a `set_prop` *value* may be computed. This restriction is what makes requirement 3 decidable: checking that `{"op": "move", "obj": "this", "to": "caller"}` is covered by a contract's `{"object": "this", "to": ["caller"]}` is a comparison of strings, whereas checking a computed target against a contract would require knowing what the computation could return.
+- **Targets are selectors, except where a wildcard covers them.** An effect's `obj` and `to`, and a message's `scope`, are selectors in the Section 7.2 sense, whose grammar is in Section 7.8, not arbitrary expressions. This restriction is what makes requirement 3 decidable: checking that `{"op": "move", "obj": "this", "to": "caller"}` is covered by a contract's `{"object": "this", "to": ["caller"]}` is a comparison of strings, whereas checking a computed target against a contract would require knowing what the computation could return. The one exception, added Dec 19, 2026, is a `set_prop`'s object and property name, which may be computed when the contract has a wildcard that accepts any result (see "Computed names" below).
 - **Source text, parsed once.** Storing expressions as text keeps `@show` output readable and keeps the JSON small. The cost of parsing is paid once, when the method is saved, which is also when every error that can be found without world state is reported to the builder.
 
 #### The expression language
@@ -640,8 +645,30 @@ placeholder = "#new" digit { digit } ;
 | `with_flag(list, "f")` / `without_flag(list, "f")` | list | The objects in the list that have (or lack) a flag, for example the exits or the players in a room. |
 | `min(a, b)` / `max(a, b)` | number | For clamping a computed value into a property's range. |
 | `random(i)` | number | The `i`-th server-supplied draw (Section 7.6), a uniform value in [0, 1). Valid only when `i < Draws`, which in turn requires the contract's `Random` flag. |
+| `list(a, b, ...)` | list | A list of the values of its arguments, which may be any expressions. A list literal holds only literals. |
+| `dict(k1, v1, k2, v2, ...)` | map | A map from string keys to values, from an even number of arguments. A key that is not a string, or that appears twice, is an error. |
+| `split(s, sep)` | list | The parts of string `s` between occurrences of the non-empty string `sep`, so `split('a.b', '.')` is `['a', 'b']` and `split('', '.')` is `['']`. |
+| `at(list, i)` | value | The element of `list` at index `i`, counting from 0. An index that is not a whole number, or is out of range, is an error. |
+| `trim(s)` / `lower(s)` | string | `s` without leading and trailing white space, or with its letters in lower case. |
+| `is_json(s)` / `parse_json(s)` | boolean / value | Whether `s` is one JSON value (with surrounding white space allowed), and that value. `parse_json` of anything else is an error, so a guard tests `is_json` first. A string that is an object ID in canonical form becomes a reference, as for property values. |
+| `match(s)` | object | The object that the phrase `s` names for `caller`, matched as stage 1 of the parser matches an object phrase (Section 9.1, step 4): by name and alias in `caller`'s inventory and its location's contents, or `me` or `here`, without regard to a leading article. An object number or `$name` names that object anywhere only in a method that acts as the typing player (Section 4.4); in any other method it must be within that reach. Nothing found, more than one object found, or a `caller` that is not a valid object gives `#-1`, never a disambiguation prompt. The inventory and contents it searches join the read set like any other read. |
+| `id(x)` | string | The object number of `x`, such as `"#2077"`. For a placeholder such as `#new1`, it gives the placeholder's text, which the server replaces with the real ID when the invocation commits (Section 7.3). |
 
-Every function costs time proportional to its list argument at most (and every list element it touches counts toward the work limit of Limits below), so the cost of a whole evaluation is bounded by the number of expression nodes times the length of the longest list touched, plus the 64-hop cap for `inside`. That bound is what requirement 4 asks for.
+Every function costs time proportional to its list or string arguments at most (and every list element it touches, and every 64 characters of a string it reads or builds, count toward the work limit of Limits below; `match` counts each object it compares), so the cost of a whole evaluation is bounded by the number of expression nodes times the length of the longest list touched, plus the 64-hop cap for `inside`. That bound is what requirement 4 asks for.
+
+#### Computed names
+
+**Decided Dec 19, 2026.** A rule's targets were literal selectors and its property names and new objects' names literal strings, so that `@program` could prove a rule inside its contract by comparing text (requirement 3). That kept rules from implementing commands such as `@set` and `@create`, whose object, property, or name comes from the typed line. Three fields now accept a computed value instead, each written as an expression whose field name ends in `_expr`:
+
+- **`prop_expr`** on a `set_prop`, instead of `prop`. It must evaluate to a string that is a valid property name. It is allowed only when the contract has a `WriteRule` whose property selector ends in the property wildcard `*` and whose object part equals the effect's `obj`: `{"obj": "dobj", "prop_expr": "trim(args.iobjstr)"}` needs a `WriteRule` for `dobj.*`.
+- **`obj_expr`** on a `set_prop`, instead of `obj`. It must evaluate to a live object other than `#-1`. It is allowed only when the contract has a `WriteRule` for `*.*`, or for `*.` followed by the effect's literal `prop`.
+- **`name_expr`** on a `create`, instead of `name`. It must evaluate to a non-empty string of at most 100 characters. A contract does not constrain names, so no wildcard is needed.
+
+Both wildcards, `*` for an object and `*` for a property name (Section 7.8), are allowed only in a wizard-owned method's contract, so only wizard-written rules use `obj_expr` and `prop_expr`. In practice they are commands that act as the typing player (Section 4.4), where the permission check of Section 7.4, step 3, decides each write against the player's own rights. The save-time proof is unchanged in kind: a computed field is covered exactly when the contract has a wildcard in that place, which is still a comparison of text. At run time, the validator checks the computed object and name like any other: a name that is an engine field (`location`, `contents`, `parent`, `owner`) or the read-only `quota` is rejected, as are writes to `#0` by anyone but a wizard, and the property's existing type and schema still apply (Section 4.2).
+
+Moves, calls, message scopes, and `create` parents stay selectors. No shipped command needs them computed, and a computed call target in particular would hide the call graph from the save-time checks of Section 8.2.
+
+Removing the save-time proof altogether was considered and rejected. Safety does not depend on it, because the validator checks every rule's effects at run time anyway, but the proof is what turns a builder's contract mistake into a message at save time instead of a fizzle in front of a player, and it is what guarantees that a saved fallback rule fits its method's contract (Section 4.3). Wildcards give the commands the freedom they need while keeping both.
 
 #### Templates
 
@@ -726,7 +753,7 @@ When `@program` (or the bootstrap loader) saves a mechanical method, it parses t
 - Every expression and template parses, names only known roots and functions, and passes each function the right number of arguments.
 - The text functions of Templates appear only in templates, and no template names more than four distinct objects with `you`, `your`, and `yourself`, comparing their arguments as source text.
 - Every `move` effect matches a `MoveRule` of the contract: some rule's `object` equals the effect's `obj` and that rule's `to` list contains the effect's `to`, compared as selectors after normalizing whitespace.
-- Every `set_prop` effect matches a `WriteRule`, whose `prop` must equal the effect's `obj` and `prop` joined with a dot (for example `this.open`). If the value is a literal, its JSON type must match the rule's type and lie within its range; if the value is computed and its type is evident from the expression (a comparison is boolean, an arithmetic result is a number, a string literal is a string), that type must match too. Values whose type cannot be known until runtime are checked at runtime.
+- Every `set_prop` effect matches a `WriteRule`, whose `prop` must equal the effect's `obj` and `prop` joined with a dot (for example `this.open`). An effect with `prop_expr` matches a rule whose `prop` is its `obj` followed by `.*`, and an effect with `obj_expr` matches a rule whose `prop` is `*.*` or `*.` followed by its `prop` (see "Computed names"). If the value is a literal, its JSON type must match the rule's type and lie within its range; if the value is computed and its type is evident from the expression (a comparison is boolean, an arithmetic result is a number, a string literal is a string), that type must match too. Values whose type cannot be known until runtime are checked at runtime.
 - Every message's `scope` appears in the contract's `Messages` list, compared as selectors after normalizing whitespace, exactly as for `move` targets. The entries of `exclude` are selectors too, but they only narrow who hears a message, so the contract does not list them.
 - Every `call` effect matches a `CallRule` of the contract, and no cycle runs through it among the calls whose targets resolve at save time (Section 8.2). A cycle that appears only at run time, through a dynamic target or a later change to the world, is stopped by the per-invocation limits below.
 - No `call` effect targets a method with a `system:` signature, among the calls whose targets resolve at save time (Section 4.4, "Who may call a method"). `@program` also gives the warnings on calls that Section 4.4 describes.
@@ -864,6 +891,7 @@ Here `caller.location` names the room being left, because plain effects between 
 #### Alternatives considered
 
 - **An existing expression language.** Google's Common Expression Language (CEL, with the `cel-go` implementation) is the strongest candidate: it is designed for exactly this kind of embedded, non-Turing-complete policy expression, has guaranteed termination, and can estimate evaluation cost. It was not chosen because it brings a large dependency tree (protocol buffers and a generated parser) into a project whose plan prefers dependency-free code, because its macros (`all`, `exists`, `map`, `filter`) quantify over lists in exactly the way Section 17 item 3 is cautious about, and because `validate.go` needs to inspect the parsed expression directly, which is simplest with an AST the project owns. A hand-rolled parser for the grammar above is a few hundred lines of Go. If the language ever needs to grow substantially, moving to CEL is the natural escape hatch.
+- **Dropping the save-time proof** (requirement 3) so that rules could compute any target, considered Dec 19, 2026. Rejected in favor of the wildcards of "Computed names", which give the shipped commands what they need and keep the proof.
 - **An embedded scripting language** such as Starlark or Lua. Rejected: these are programming languages, which reintroduces the very barrier NL-MOO replaced with prose (Section 2), and bounding their execution takes step counters and sandboxing that a non-Turing-complete language makes unnecessary.
 - **Go's `text/template`** for messages. Rejected for the reasons given under Templates.
 - **Expressions as JSON trees** (in the style of JsonLogic, where `a == b` is written `{"==": [a, b]}`). This needs no parser and is trivial for a model to emit, but it is hard for people to read and write, and `@show` would have to render it back to infix form anyway. Storing source text costs one small parser and keeps the stored form, the `@show` form, and the hand-written form identical.
@@ -1117,7 +1145,9 @@ The value of this separation is easiest to see by asking what happens when thing
 // never widen it: a contract claiming the right to write #999.gold is
 // meaningless unless the method's owner could write #999.gold anyway.
 type EffectContract struct {
-    Writes   []WriteRule // {Prop: selector, Type: JSON type, Range: optional,
+    Writes   []WriteRule // {Prop: selector, Type: a JSON type ("map" for
+                         //  a JSON object) or "any",
+                         //  Range: optional,
                          //  Tolerance and Compare: optional, Section 7.5}
     Moves    []MoveRule  // {Object: selector, To: []selector}
     Creates  []CreateRule// {Parent: selector, Max: int}: objects one execution
@@ -1289,7 +1319,7 @@ Rule expressions (Section 4.5) use the same dotted paths, but an expression is n
 
 ```
 object_sel = root { step } | "*" ;
-prop_sel   = ( root { step } | "*" ) "." name ;
+prop_sel   = ( root { step } | "*" ) "." ( name | "*" ) ;
 read_sel   = root { step | fanout } ;
 root       = "this" | "caller" | "dobj" | "iobj" | "args" | "event"
            | "created" | objid | placeholder | "$" name ;
@@ -1314,7 +1344,7 @@ Whitespace is not allowed inside a selector, except that the server strips space
 
 `prep` and `result` are expression roots but not selector roots, because neither can name an object: `prep` is a string, and `result` is a map.
 
-**The wizard wildcard.** Section 7.2 promises wizard-owned contracts "broader selectors." That promise is exactly one token, `*`. As an object selector, it matches any object, so a `MoveRule` of `{"object": "*", "to": ["*"]}` lets a method move anything anywhere, and a `Messages` entry of `"*"` lets it address anyone. In a property selector, `*.gold` names the property `gold` on any object. `@program` rejects `*` in any contract whose method is not wizard-owned, and `*` never appears in an effect or a read selector, because those must name something specific. The permission re-check of Section 7.4 still applies to every effect a wildcard covers. A wildcard widens what the contract allows, never what the method's owner may do.
+**The wizard wildcard.** Section 7.2 promises wizard-owned contracts "broader selectors." That promise is exactly one token, `*`. As an object selector, it matches any object, so a `MoveRule` of `{"object": "*", "to": ["*"]}` lets a method move anything anywhere, and a `Messages` entry of `"*"` lets it address anyone. In a property selector, `*.gold` names the property `gold` on any object. Since Dec 19, 2026, the property name may be a wildcard too: `dobj.*` names any property of the object `dobj` resolves to, and `*.*` names any property of any object. A property wildcard appears only in `Writes`, only in a wizard-owned method's contract, and only with the type `any` or a single JSON type that every write must then have. It is what lets a rule compute a property name (Section 4.5, "Computed names"), and an NL method's effects document, which names properties freely, is checked against it the same way: the effect's object must match the part before the last dot, and any name matches `*`. Engine fields and the read-only `quota` are never writable, whatever a wildcard says. `@program` rejects `*` in any contract whose method is not wizard-owned, and `*` never appears in an effect or a read selector, because those must name something specific. The permission re-check of Section 7.4 still applies to every effect a wildcard covers. A wildcard widens what the contract allows, never what the method's owner may do.
 
 **Resolving a selector.** The server resolves a selector against a world state: the snapshot for an NL method, or the state at the most recent sequence point for a mechanical rule (Section 4.5, "Evaluation"). It starts from the value of the root and applies each step by the path rules of Section 4.5, "Paths": on an object, a step reads an engine-maintained field (`name`, `aliases`, `location`, `contents`, `parent`, `owner`) or an inherited property, and on a map it reads a key. Each property read is checked against the method owner's read rights, or the typing player's for a command that sets `RunsAs: player` (Section 4.4), exactly as in a rule. Then:
 
@@ -1326,7 +1356,7 @@ Every intermediate value is a read. Resolving `caller.location.description` read
 
 **Matching a contract.** The contract check compares each effect's targets with the contract's selectors, and it works one of two ways:
 
-- *For a mechanical rule, at save time,* the comparison is textual. An effect's `obj` or `to` matches a contract selector when their texts are equal. A `set_prop` matches a `WriteRule` when the effect's `obj`, a dot, and its `prop` together equal the rule's `prop`. A placeholder such as `#new1` matches `created`. The wildcard `*` matches any object selector, and `*.gold` matches any property selector that ends in `.gold`.
+- *For a mechanical rule, at save time,* the comparison is textual. An effect's `obj` or `to` matches a contract selector when their texts are equal. A `set_prop` matches a `WriteRule` when the effect's `obj`, a dot, and its `prop` together equal the rule's `prop`. A placeholder such as `#new1` matches `created`. The wildcard `*` matches any object selector, and `*.gold` matches any property selector that ends in `.gold`. A property wildcard matches by its object part: `this.*` matches any property selector, or `prop_expr`, on `this`, and `*.*` matches every property selector (Section 4.5, "Computed names").
 - *For an NL method, at validation,* the comparison is of resolved objects. An NL effects document may name an object by selector or by literal ID (Section 7.3). The validator resolves the effect's targets and the contract's selectors against the same snapshot and compares the resulting IDs. To make this possible, the snapshot builder resolves every object selector in the contract when it builds the snapshot, whether or not `Reads` names it, records each resolution in the read set, and lists the results in the prompt's bindings (Section 7.7), as in `caller.location=#17 "the Garden"`. The interpreter can then write either form.
 
 **Fan-out in Reads.** A step applied to an object reads one value. `[*]` applies the rest of the selector to each element of a list instead. So `this.location.contents` reads the list of objects in the room, each shown with its text properties (Section 7.7), and `this.location.contents[*].description` reads each of those objects' descriptions. Two fan-outs give a two-level view: `this.contents[*].contents[*].name` reads what is inside each thing inside a container. Fan-out is allowed only in read selectors. A contract never quantifies over a list, which keeps it checkable by comparing text, as Section 17, item 3 recommends. Where a fanned-out step does not apply to an element, for example because the element is a string or lacks the property, that element gets an `unresolved` marker and the others are read as usual.
@@ -1491,7 +1521,7 @@ emote <text> / : <text>         emote grins
 
 1. **Shorthand.** A line that starts with `"` or `:` is rewritten to `say` or `emote` followed by the rest of the line, and a player's learned alias (see below) rewrites a line that matches it.
 2. **Verb.** The verb is the longest run of words at the start of the line that equals the name or an alias of some method on the player, the room, or an object in reach, without regard to case and honoring abbreviation marks. If no run does, stage 1 has missed, and the line goes to stage 2.
-3. **Preposition.** The rest of the line is split at the first word where a preposition begins, taking the longest preposition that starts there, into a direct-object phrase before it and an indirect-object phrase after it. The prepositions are LambdaMOO's, in fifteen groups, each named by the word before its colon: `with`: with, using; `to`: at, to; `in_front_of`: in front of; `in`: in, inside, into; `on`: on top of, on, onto, upon; `from`: out of, from inside, from; `over`: over; `through`: through; `under`: under, underneath, beneath; `behind`: behind; `beside`: beside; `for`: for, about; `is`: is; `as`: as; `off`: off, off of.
+3. **Preposition.** The rest of the line is split at the first word where a preposition begins, taking the longest preposition that starts there, into a direct-object phrase before it and an indirect-object phrase after it. The prepositions are LambdaMOO's fifteen groups plus one, `named`, which NL-MOO adds so that `@create $container named music box` parses (decided Dec 19, 2026), each group named by the word before its colon: `with`: with, using; `to`: at, to; `in_front_of`: in front of; `in`: in, inside, into; `on`: on top of, on, onto, upon; `from`: out of, from inside, from; `over`: over; `through`: through; `under`: under, underneath, beneath; `behind`: behind; `beside`: beside; `for`: for, about; `is`: is; `as`: as; `off`: off, off of; `named`: named.
 4. **Objects.** Each phrase is matched against the player's inventory and the room's contents by name and `aliases`, as in LambdaMOO, with `me` naming the player and `here` naming the room. A phrase that matches nothing as typed is tried again without a leading "the", "a", "an", or "some", so "take the lamp" matches like "take lamp", while an object really named "The Thing" still matches its own name. A phrase that matches more than one object gets LambdaMOO's disambiguation prompt (*"Which chest do you mean, the oak chest or the pine chest?"*). A phrase that matches nothing leaves its object `#-1`. A phrase that is exactly an object number, such as `#2077`, or a `$name`, such as `$container`, also matches that object when it is out of reach, but only for a command that acts as the typing player (Section 4.4, "Acting as the typing player"), as the built-in commands accept such phrases (Section 12.1). The search of step 5 never looks for methods on an object matched this way, and if the method it finds does not set `RunsAs: player`, the phrase matches nothing. Reach therefore keeps protecting every method that acts with its owner's authority, as the guard in `take` assumes (Section 4.5), while a command that acts as the player has every effect checked against the player's own rights, so reach adds nothing to its safety.
 5. **Search.** The parser looks for a method on the player, then the room, then the direct object, then the indirect object (skipping one that is `#-1`), each with its parent chain, as in LambdaMOO, and runs the first method whose name or an alias matches the verb and whose signature fits the command. The parser does not consult a method's `x` bit, which governs only calls from code (Section 4.4, "Who may call a method"). An object spec of `this` needs that phrase to have matched the object the method was found through, `any` accepts any phrase or none, and `none` needs no phrase. A preposition spec of `none` needs no preposition, `any` accepts any preposition or none, and a group needs a preposition from that group. Hook methods are never candidates.
 6. **Misses.** If no method fits, a phrase matched nothing, and no word of that phrase other than an article is a word of the name or an alias of anything in reach, the player sees LambdaMOO's *"I see no lamp here."* and no inference is spent, because a typo or an absent object should not cost money. Any other miss goes to stage 2, because a phrase like "the brass thing next to the couch" probably describes something that is present.
@@ -1521,13 +1551,13 @@ One goroutine per connection. Authentication is `connect <player> <password>` ag
 - **Passwords.** `@password <old> <new>` changes one's own password, and the wizard command `@newpassword <player> <new>` resets another player's. Passwords are hashed with argon2id (Section 13.4), and neither a password nor its hash is ever written to the `events` log, the `executions` log, or a snapshot.
 - **Left for later.** Guest characters, email verification, and what happens to a player's `players` row when the player object is recycled are not yet designed.
 
-Output is line-oriented text with optional ANSI color, negotiated by a `@set colour=on` preference rather than terminal sniffing. Text is wrapped to a per-session width (`@set width=`), because a paragraph of genie narration wrapped at 80 columns by a server that assumed 132 is a bad first impression. The session layer is the only code that knows about terminals — everything inward deals in structured events.
+Output is line-oriented text with optional ANSI color, negotiated by an `@option colour=on` preference rather than terminal sniffing. `@option` is a built-in command (Section 9.3), because session settings are not world state and no effect can change them; it was part of `@set` until `@set` became a method (decided Dec 19, 2026). Text is wrapped to a per-session width (`@option width=`), because a paragraph of genie narration wrapped at 80 columns by a server that assumed 132 is a bad first impression. The session layer is the only code that knows about terminals — everything inward deals in structured events.
 
-**Connections (decided Dec 18, 2026).** The server has two listeners for players, telnet and SSH, and both lead into the same session code. The parser, per-session preferences such as `@set width=`, and the subscription to the event bus (Section 10) are identical for both, and a player is the same object with the same budgets and permissions whichever way they connected. The listeners differ only in how bytes on the wire become lines in and text out. Section 18.1's custom-client port would be a third listener of the same kind. The rules:
+**Connections (decided Dec 18, 2026).** The server has two listeners for players, telnet and SSH, and both lead into the same session code. The parser, per-session preferences such as `@option width=`, and the subscription to the event bus (Section 10) are identical for both, and a player is the same object with the same budgets and permissions whichever way they connected. The listeners differ only in how bytes on the wire become lines in and text out. Section 18.1's custom-client port would be a third listener of the same kind. The rules:
 
 - **Text is UTF-8 only.** Both listeners read and write UTF-8 and no other character encoding. An input byte sequence that is not valid UTF-8 is replaced with U+FFFD, the Unicode replacement character, rather than rejected, so a misconfigured client sees odd characters instead of losing its whole line. Output lines end with CR LF, and input lines may end with CR LF, CR NUL, or a bare LF, because telnet clients differ.
 - **Telnet option negotiation is minimal.** Telnet lets either end offer or request optional features with IAC byte sequences. The server refuses every option, answering `DO` with `WONT` and `WILL` with `DONT`, except NAWS, the window-size option of RFC 1073. It asks for NAWS by sending `IAC DO NAWS` when a client connects, and a client that agrees reports its window size then and again whenever the window changes. The telnet layer strips all negotiation bytes before the parser sees a line, including sequences split across two reads. Options that MUD clients use, such as GMCP, MSDP, and MCCP compression, are refused for now.
-- **Window size sets the default wrap width.** A width reported by NAWS, or by SSH as described below, becomes the session's wrap width unless the player has set one explicitly with `@set width=`, which always wins. A reported width of 0 means the client does not know its width and is ignored. With no report and no setting, the width is 80 columns.
+- **Window size sets the default wrap width.** A width reported by NAWS, or by SSH as described below, becomes the session's wrap width unless the player has set one explicitly with `@option width=`, which always wins. A reported width of 0 means the client does not know its width and is ignored. With no report and no setting, the width is 80 columns.
 - **SSH carries the same plain text.** The SSH listener is built on `golang.org/x/crypto/ssh`, the Go project's own SSH package, and needs no client beyond a stock `ssh` program, which Windows 10 and later include. It accepts one interactive session per connection and refuses everything else SSH can do, including running commands, subsystems such as SFTP, and port and agent forwarding, so an SSH login grants nothing that a telnet login does not.
 - **SSH login is by password.** The SSH user name is the player name and the SSH password is the player's password, checked against the same argon2id hash in `players` that `connect` uses (Section 5). A player types `ssh fran@moo.example.net -p 2222` and is connected without a `connect` line. Login by public key is left for later, because it needs a table of keys and a command to add one. Open registration ("Accounts", above) happens only at the telnet login prompt, because SSH has already settled which player is logging in before the session starts.
 - **SSH terminals get line editing in the server.** An interactive `ssh` client asks for a pseudo-terminal and then sends raw keystrokes, so the server must echo characters and handle backspace, the arrow keys, and command history itself. It does this with `golang.org/x/term`, whose line editor also redraws the player's half-typed line when output arrives, which a telnet client cannot do. The pseudo-terminal request carries the window width, and SSH sends a message on every resize. A client that asks for no pseudo-terminal, such as `ssh -T` or a script, gets plain lines with no echo, as on telnet.
@@ -1541,25 +1571,25 @@ Output is line-oriented text with optional ANSI color, negotiated by a `@set col
 
 Perception and action commands are the classics — `look`, `examine`, `inventory`, `who`, `take`, `drop`, `give`, `put`, `open`, `go`/`north`, `say`, `emote`, `whisper`, `page`. Most are mechanical methods on the shipped prototypes (Section 4.3; Section 12.1 puts the four speech commands on the generic player `#7`), not special server commands, so a builder can override `open` on their own puzzle box and the parser needs no changes at all. This is LambdaMOO's uniformity, preserved.
 
-**Built-in commands and methods (decided Dec 19, 2026; revised the same day).** The `@`-commands are administrative and builder-facing. Most of the ones the server ships are **built-in commands**: Go code in the server, not methods on objects. One, `@describe`, is a method on `#7` that acts as the player who types it (Section 4.4, "Acting as the typing player"). Commands about how an object behaves, such as `take` and `open`, stay methods, as the paragraph above says.
+**Built-in commands and methods (decided Dec 19, 2026; revised twice the same day).** The `@`-commands are administrative and builder-facing. Some of the ones the server ships are **built-in commands**: Go code in the server, not methods on objects. Four, `@describe`, `@create`, `@set`, and `@pronouns`, are mechanical methods on `#7` that act as the player who types them (Section 4.4, "Acting as the typing player"). Commands about how an object behaves, such as `take` and `open`, stay methods, as the paragraph above says.
 
-The first version of this decision made every shipped `@`-command a built-in, for two reasons. The first was authority: a method acts with its owner's authority (Section 4.4), and the shipped prototypes are owned by `#2`, a wizard, so a builder command written as a method on `#7` would have acted with wizard rights for every player who typed it. `RunsAs: player` removes that reason, because such a method has every effect and read checked against the typing player. The other reasons remain, and a shipped `@`-command is a built-in when any of them applies:
+The first version of this decision made every shipped `@`-command a built-in. One reason was authority: a method acts with its owner's authority (Section 4.4), and the shipped prototypes are owned by `#2`, a wizard, so a builder command written as a method on `#7` would have acted with wizard rights for every player who typed it. `RunsAs: player` removed that reason. Another was that a rule could not use its arguments as a property name or a new object's name, or take a string apart; computed names, property wildcards, and string functions (Section 4.5, "Computed names" and "Functions") removed that one. The reasons that remain make a shipped `@`-command a built-in when any of them applies:
 
-- **No effect can express its work.** Changing an object's parent or permission bits, setting the `Room` and `Exit` flags that `@dig` needs (a new object starts with no flags, Section 7.3), recycling an object, printing a method's body, saving a method, running a dry run (Section 12.4), and changing a session's settings are operations of the engine, not effects of Section 7.3. Adding effect ops for them would widen what the validator has to reason about for every method in the world.
-- **A rule cannot read its arguments.** In a rule, a `set_prop`'s property name and a new object's name are literals, and the expression language cannot split a string or turn one into a number or a list (Section 4.5). So `@create`, which names the new object from the line, `@set`, which takes a property name and a JSON value from the line, and `@pronouns`, which splits five custom forms, need Go. An NL method could read them, but a building command that spends an inference every time it is typed is the cost Section 9.1 works to avoid.
+- **No effect can express its work.** Changing an object's parent or permission bits, setting the `Room` and `Exit` flags that `@dig` needs (a new object starts with no flags, Section 7.3), recycling an object, printing a method's body, saving a method, running a dry run (Section 12.4), and changing a session's settings with `@option` are operations of the engine, not effects of Section 7.3. Adding effect ops for them would widen what the validator has to reason about for every method in the world.
 - **It guards accounts, permissions, or budgets.** These commands must not be overridable, and their lines must never reach a method, which a built-in guarantees because built-ins are matched first (Section 9.1). A room with a method named `@password` cannot read a password typed there.
 - **Its name is shared.** `@quota` alone is open to every player, and `@quota` naming a player is wizard-only, and one name cannot be both a built-in and a method.
 
-`@describe` meets none of these, so it is a method. Its work is one `set_prop`, its object comes from the parser and its text from `args.as`, and it guards nothing but a description. As a method, a player can override it on their own player object, as they can `look` on anything they own, and a wizard can change it in the world without a new release of the server.
+The four methods meet none of these. Each one's work is a `set_prop` or a `create` and a `move`, its objects come from the parser or from `match()`, and it guards nothing but properties the player may already change. As methods, a player can override them on their own player object, as they can `look` on anything they own, and a wizard can change them in the world without a new release of the server. Their `x` bits are clear, and no code can call them, because only another method acting as the typing player may call a method that sets `RunsAs: player`. When a player lacks the right to do what they asked, each gives a refusal such as "You may not change the description of the brass lamp." rather than a fizzle (Section 4.4).
 
 A built-in has no contract and produces no effects document, so the validator of Section 7.4 does not see it; that section's "one enforcement path" is about methods. A built-in checks the typing player against Section 4.4 directly, with the same code in `perms.go` (Section 14.1) that every other permission check uses. It runs on the writer goroutine (Section 6), in the same step that matches the object names in its arguments, and commits like any other transaction, so its changes are stamped, persisted, and recorded in the `events` log like a method's. No code can reach a built-in: a `call` names a method, stage 2 of the parser resolves a line only to a method (Section 9.1), and a `propose` holds only effects and `save_method` (Section 11.3). A built-in runs only when a connected player types its name as the first word of a line.
 
-The shipped `@`-commands, and who may use them. All are built-ins except `@describe`:
+The shipped `@`-commands, and who may use them:
 
 | Command | Who may use it | What it is for |
 | --- | --- | --- |
-| `@describe` (a method on `#7`) | Every player, on whatever Section 4.4 lets them change | Setting an object's `description` (Section 12.2) |
-| `@create`, `@dig`, `@set`, `@pronouns`, `@chparent`, `@recycle`, `@perms` | Every player, on whatever Section 4.4 lets them change | Building (Section 12.2); `@set width=` and `@set colour=` change only the player's own session (Section 9.2) |
+| `@describe`, `@create`, `@set`, `@pronouns` (methods on `#7`) | Every player, on whatever Section 4.4 lets them change | Building (Section 12.2), and setting the player's pronouns |
+| `@dig`, `@chparent`, `@recycle`, `@perms` | Every player, on whatever Section 4.4 lets them change | Building (Section 12.2) |
+| `@option` | Every player | The player's own session settings, `@option width=` and `@option colour=` (Section 9.2) |
 | `@show`, `@methods` | Every player, subject to `r` bits | Reading other people's work |
 | `@program` | Every player | Starting the Programmer conversation (Section 11.1) |
 | `@dryrun` | Every player | Trying a method without committing anything (Section 12.4) |
@@ -1576,9 +1606,11 @@ The arguments of `@tier` and `@freeze` are not yet defined. `@report`, which Sec
 
 **No programmer bit, for now.** LambdaMOO also had a programmer bit, set by wizards, that limited who could write code. NL-MOO has none: any player may use `@program`, as goal 2 (Section 1.2) promises. Whether and how to limit programming is left open as Section 17, item 14.
 
-**Builders' own `@`-commands.** A builder may add `@`-commands of their own as ordinary methods. A method's name or alias may start with `@`, and the parser treats it like any other name, so a builder can give their own player object an `@tidy` method. Such a method runs with its owner's authority and under its contract, like any method; only a wizard's method may act as the typing player (Section 4.4, "Acting as the typing player"). `@program` rejects a method whose name or alias is the name of a built-in, because the parser would never send it a typed line (Section 9.1); if a later version of the server adds a built-in whose name an existing method already uses, the built-in wins. A player may override `@describe` on their own player object, where the parser looks first (Section 9.1, step 5); an `@describe` on a room or a thing is never reached while the player's own is found first. Moving another shipped command into a method would need the effects or rule features that the reasons above say it lacks; the authority it would act with is no longer an obstacle.
+**Builders' own `@`-commands.** A builder may add `@`-commands of their own as ordinary methods. A method's name or alias may start with `@`, and the parser treats it like any other name, so a builder can give their own player object an `@tidy` method. Such a method runs with its owner's authority and under its contract, like any method; only a wizard's method may act as the typing player (Section 4.4, "Acting as the typing player"). `@program` rejects a method whose name or alias is the name of a built-in, because the parser would never send it a typed line (Section 9.1); if a later version of the server adds a built-in whose name an existing method already uses, the built-in wins. A player may override `@describe`, `@create`, `@set`, or `@pronouns` on their own player object, where the parser looks first (Section 9.1, step 5); one defined on a room or a thing is never reached while the player's own is found first. Moving another shipped command into a method would need effects for the engine operations listed above; the authority it would act with is no longer an obstacle.
 
-**`@describe` (decided Dec 19, 2026).** `@describe <object> as <text>` sets the object's `description` to the text, as typed. It is a mechanical method on `#7`, owned by `#2`, with the signature `any any any`, so that a line without `as` reaches it and gets a usage message instead of falling through to stage 2. Its contract:
+**The four command methods (decided Dec 19, 2026).** Each is a mechanical method on `#7`, owned by `#2`, with `RunsAs: player` and the signature `any any any`, so that a line with the wrong preposition reaches it and gets a usage message instead of falling through to stage 2. Their contracts use the wildcards that only wizard-owned contracts may use (Section 7.8), and every effect is checked against the player who typed the command (Section 4.4).
+
+`@describe <object> as <text>` sets the object's `description` to the text, as typed. The object may be anything the parser matches: something in reach by name, `me`, `here`, or an object number or `$name` anywhere in the world (Section 9.1, step 4). Its contract and rule:
 
 ```json
 {
@@ -1587,8 +1619,6 @@ The arguments of `@tier` and `@freeze` are not yet defined. `@report`, which Sec
   "messages": [ "caller" ]
 }
 ```
-
-Its rule:
 
 ```json
 {
@@ -1609,9 +1639,95 @@ Its rule:
 }
 ```
 
-Because the contract sets `RunsAs: player`, the write is checked against the player who typed the command, not against `#2`. Describing your own lamp succeeds; describing Michelle's lamp is a refusal, "You may not change the description of the brass lamp.", with no fizzle and no diagnostic (Section 4.4). The object may be anything the parser matches: something in reach by name, `me`, `here`, or an object number or `$name` anywhere in the world (Section 9.1, step 4). Its `x` bit is clear, and no code can call it, because only another method acting as the typing player may call a method that sets `RunsAs: player`.
+Describing your own lamp succeeds; describing Michelle's lamp is a refusal, "You may not change the description of the brass lamp.", with no fizzle and no diagnostic.
 
-`@pronouns` sets the player's own pronoun set, from a preset such as `@pronouns she/her` or as five custom forms such as `@pronouns xe/xem/xyr/xyrs/xemself` (Section 4.5, Templates); the other text properties are set with `@set`.
+`@create <parent> named <name>` creates a child of the parent, owned by the player and counted against the player's quota, and puts it in the player's inventory. The parent is matched like any object phrase, so `$container` and `#6` work from anywhere, and the parent check of Section 7.3 (fertile, owned by the player, or the player is a wizard) and the quota are checked against the player. The preposition group `named` exists for this command (Section 9.1, step 3). Its contract and rule:
+
+```json
+{
+  "runs_as":  "player",
+  "creates":  [ { "parent": "dobj", "max": 1 } ],
+  "moves":    [ { "object": "created", "to": ["caller"] } ],
+  "messages": [ "caller" ]
+}
+```
+
+```json
+{
+  "v": 1,
+  "cases": [
+    { "when": "prep != 'named'",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "Usage: @create <parent> named <name>" } ] },
+    { "when": "trim(args.named) == ''",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "Usage: @create <parent> named <name>" } ] },
+    { "when": "!valid(dobj)",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "I see no {args.dobjstr} here." } ] }
+  ],
+  "else": {
+    "result": "ok",
+    "effects":  [ { "op": "create", "ref": "#new1", "parent": "dobj", "name_expr": "trim(args.named)" },
+                  { "op": "move", "obj": "#new1", "to": "caller" } ],
+    "messages": [ { "scope": "caller",
+                    "text": "You now have {trim(args.named)}, object {id(#new1)}, a child of {the(dobj)}." } ]
+  }
+}
+```
+
+The message names the new object through `id()` and the typed name rather than through `a(#new1)`, because a template is rendered against the state at the last sequence point, when the new object does not exist yet (Section 4.5, "Evaluation"). A player with no quota left gets the refusal "You have no quota left."
+
+`@set <object>.<property> to <value>` sets a property to a JSON value: `@set #2077.songs to ["Ripple", "Box of Rain"]`, `@set lamp.lit to true`, or `@set me.title to "the Wanderer"`. The parser cannot match `#2077.songs` as an object, so the rule splits the typed phrase itself and finds the object with `match()` (Section 4.5, "Functions"). Its contract uses the double wildcard, because both the object and the property are computed:
+
+```json
+{
+  "runs_as":  "player",
+  "writes":   [ { "prop": "*.*", "type": "any" } ],
+  "messages": [ "caller" ]
+}
+```
+
+```json
+{
+  "v": 1,
+  "cases": [
+    { "when": "prep != 'to' || len(split(args.dobjstr, '.')) != 2",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "Usage: @set <object>.<property> to <value>" } ] },
+    { "when": "!valid(match(at(split(args.dobjstr, '.'), 0)))",
+      "result": "refuse",
+      "messages": [ { "scope": "caller",
+                      "text": "I see no {at(split(args.dobjstr, '.'), 0)} here." } ] },
+    { "when": "trim(at(split(args.dobjstr, '.'), 1)) in ['location', 'contents', 'parent', 'owner', 'quota']",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "@set cannot change that; it is kept by the server." } ] },
+    { "when": "!is_json(args.to)",
+      "result": "refuse",
+      "messages": [ { "scope": "caller",
+                      "text": "That is not a JSON value. Put text in double quotes, as in \"red\"." } ] }
+  ],
+  "else": {
+    "result": "ok",
+    "effects":  [ { "op": "set_prop",
+                    "obj_expr":  "match(at(split(args.dobjstr, '.'), 0))",
+                    "prop_expr": "trim(at(split(args.dobjstr, '.'), 1))",
+                    "expr":      "parse_json(args.to)" } ],
+    "messages": [ { "scope": "caller", "text": "Set." } ]
+  }
+}
+```
+
+Cases are tried in order, so the `is_json` case is reached only when the line has `to` and `args.to` exists. A property that does not exist yet is added by the `set_prop` (Section 7.8), which needs the player to own the object or be a wizard (Section 4.4); a property that exists keeps its type and schema (Section 4.2), and the player must own it or it must have the `w` bit. Session settings, which `@set width=` used to change, belong to the built-in `@option` (Section 9.2).
+
+`@pronouns <set>` sets the player's own `pronouns` property (Section 4.5, Templates), from a preset, `he/him`, `she/her`, `they/them`, or `it/its`, or from five custom forms such as `@pronouns xe/xem/xyr/xyrs/xemself`. Its contract is `{"runs_as": "player", "writes": [{"prop": "caller.pronouns", "type": "map"}], "messages": ["caller"]}`. Its rule has one case per preset, each writing a literal map, such as `{"when": "lower(trim(args.argstr)) == 'they/them'", "result": "ok", "effects": [{"op": "set_prop", "obj": "caller", "prop": "pronouns", "value": {"subj": "they", "obj": "them", "poss": "their", "possp": "theirs", "refl": "themselves", "plural_verbs": true}}], ...}`, then a case that refuses with a usage message unless `len(split(args.argstr, '/')) == 5`, and an `else` that builds the map from the five forms:
+
+```json
+{ "op": "set_prop", "obj": "caller", "prop": "pronouns",
+  "expr": "dict('subj', trim(at(split(args.argstr, '/'), 0)), 'obj', trim(at(split(args.argstr, '/'), 1)), 'poss', trim(at(split(args.argstr, '/'), 2)), 'possp', trim(at(split(args.argstr, '/'), 3)), 'refl', trim(at(split(args.argstr, '/'), 4)), 'plural_verbs', false)" }
+```
+
+Other text properties, such as `proper` and `article`, are set with `@set`.
 
 `@show <object>.<method>` prints a method's body and contract, subject to the `r` bit. LambdaMOO's culture leaned heavily on reading other people's verbs to learn, and prose bodies are *more* readable than MOOcode was. This is not a minor feature; it is how a building culture bootstraps.
 
@@ -1773,7 +1889,7 @@ The bootstrap database ships wizard-owned, fertile, frozen prototypes: `#1` root
 
 The bootstrap database defines `$root` (`#1`), `$room` (`#3`), `$exit` (`#4`), `$thing` (`#5`), `$container` (`#6`), `$player` (`#7`), `$npc` (`#8`), `$programmer` (`#9`), `$librarian` (`#10`), `$cartographer` (`#11`), `$curator` (`#12`), `$guide` (`#13`), `$player_start` (`#14`), and `$nothing` (`#-1`).
 
-**The shipped commands are not executable (decided Dec 19, 2026).** The command methods on the prototypes, including `look`, `examine`, `take`, `drop`, `give`, `put`, `go`, the container's `open`, `close`, and `lock`, and the speech commands on `#7`, have their `x` bits clear, so players type them but other people's code cannot call them, which keeps them from becoming confused deputies (Section 4.4, "Who may call a method"). `@describe` on `#7` has its `x` bit clear too, and because its contract sets `RunsAs: player`, no code can call it at all (Section 4.4, "Acting as the typing player").
+**The shipped commands are not executable (decided Dec 19, 2026).** The command methods on the prototypes, including `look`, `examine`, `take`, `drop`, `give`, `put`, `go`, the container's `open`, `close`, and `lock`, and the speech commands on `#7`, have their `x` bits clear, so players type them but other people's code cannot call them, which keeps them from becoming confused deputies (Section 4.4, "Who may call a method"). `@describe`, `@create`, `@set`, and `@pronouns` on `#7` have their `x` bits clear too, and because their contracts set `RunsAs: player`, no code can call them at all (Section 4.4, "Acting as the typing player").
 
 The shipped prototypes are **mechanical wherever possible**. This is not only about cost: it means the world's baseline behavior is deterministic, testable, and identical every time, with interpretation reserved for the things players actually build.
 
@@ -1781,7 +1897,7 @@ The shipped prototypes are **mechanical wherever possible**. This is not only ab
 
 *"Make me a music box that plays a different Grateful Dead song each time it's opened."*
 
-1. `@create $container named "music box"` → `#2077`, in your inventory, one unit of quota consumed.
+1. `@create $container named music box` → `#2077`, in your inventory, one unit of quota consumed.
 2. `@describe #2077 as A walnut music box inlaid with a dancing bear.` (the text after `as` is taken as typed, so it needs no quotes).
 3. `@set #2077.songs to ["Ripple", "Box of Rain", "Terrapin Station"]` (`r` bit set, so anyone's method may read it).
 4. `@program #2077.open` → the Programmer conversation of Section 11.1, which drafts:
@@ -2068,7 +2184,7 @@ the spout...
     - A failed permission check under `RunsAs` is a refusal shown to the player, not a fizzle.
     - Object numbers and `$name`s typed as objects reach out-of-reach objects for such commands only (Section 9.1, step 4).
 
-    With it, `@describe` became a method on `#7`. The other shipped `@`-commands stay built-ins, for the reasons Section 9.3 gives: their work is not an effect, a rule cannot read their arguments, or they guard accounts, permissions, and budgets.
+    With it, `@describe` became a method on `#7`. Later the same day, Fran asked whether dropping the save-time checks on rules would let more commands become methods, and chose a middle path (Section 4.5, "Computed names"): a rule may compute a `set_prop`'s object and property name and a `create`'s name where a wizard-only wildcard in the contract covers them, including the new property wildcard (`dobj.*`, `*.*`; Section 7.8); and the expression language gains bounded string and value functions (`split`, `at`, `trim`, `lower`, `is_json`, `parse_json`, `match`, `id`, `list`, `dict`) but still no loops. With those, `@create`, `@set`, and `@pronouns` became methods on `#7` as well, a preposition group `named` was added for `@create`, and the session settings that `@set` used to change moved to a new built-in, `@option` (Sections 9.1 to 9.3). The other shipped `@`-commands stay built-ins, for the reasons Section 9.3 gives: their work is not an effect, they guard accounts, permissions, and budgets, or their name is shared.
 
 ---
 
@@ -2085,7 +2201,7 @@ This section collects ideas that are deliberately deferred: they are outside the
 **How it fits.** Section 3.1 already makes the session manager the only component that knows about sockets, terminals, or text formatting, and everything inward of it deals in structured events. That boundary is what makes this enhancement cheap. The proposal is to split the session layer (`internal/session/`, Section 14.1) into a shared core and two front ends:
 
 - **Shared core.** Authentication (`connect <player> <password>` against `players.pw_hash`), the hybrid parser of Section 9.1, per-session preferences, and the subscription to the event bus (Section 10) are identical for both ports. A player is the same player object, with the same quotas, budgets, permissions, and event sequence numbers, whichever port they connected through. A player could even be connected through both ports at once, subject to whatever multiple-connection policy the session manager adopts for a single port.
-- **Telnet front end.** Reads and writes lines, renders events to wrapped text with optional ANSI color, and prints the latency beat. Its option negotiation is decided in Section 9.2 ("Connections"): it refuses every option except NAWS (RFC 1073), so the wrap width follows the client's window unless the player sets `@set width=`. Options that classic MUD clients use, such as GMCP or MSDP, are possible later additions but are not part of this entry.
+- **Telnet front end.** Reads and writes lines, renders events to wrapped text with optional ANSI color, and prints the latency beat. Its option negotiation is decided in Section 9.2 ("Connections"): it refuses every option except NAWS (RFC 1073), so the wrap width follows the client's window unless the player sets `@option width=`. Options that classic MUD clients use, such as GMCP or MSDP, are possible later additions but are not part of this entry.
 - **Custom-client front end.** Carries the same structured events that the event bus already produces, rather than pre-rendered text, and leaves the final rendering to the client. "Advanced terminal features" is not yet defined; candidate features (proposal) include a separate, editable input line with history; split panes for room description, conversation, and command output; a structured progress indication while an inference is pending; local aliases; and catch-up on missed events using the sequence numbers of Section 10. The wire format is open; a framed stream of JSON messages is the obvious starting point because the server already deals in JSON effects documents.
 
 **Configuration.** Both listen addresses belong in `moosd.toml` (Section 14.4), and each port should be independently enabled or disabled so that an operator can run telnet only, the custom client only, or both. The specific port numbers are proposals: the telnet port should default to a conventional MOO port (LambdaMOO's servers commonly used 7777 or 8888) rather than port 23, which requires elevated privileges on most systems, and the custom-client port should default to a fixed, documented port above 1024 so that the client knows where to connect without being told.
