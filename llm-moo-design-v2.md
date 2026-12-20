@@ -1305,7 +1305,7 @@ The `high` verification pass is worth specifying, since it is the reason the lev
 
 The guidance to builders is crisp and survives verbatim from the reasoning that produced integrity levels in the first place: **anything zero-sum between players belongs at `high`.** Rubbing your own lamp does not.
 
-Model choice per tier lives in `moosd.toml` (Section 14.4), so an operator can run the whole world on one cheap model, or splurge, without touching a method.
+Model choice per tier lives in `nl-moo.toml` (Section 14.4), so an operator can run the whole world on one cheap model, or splurge, without touching a method.
 
 ### 7.6 Randomness is server-supplied
 
@@ -2013,8 +2013,8 @@ No implementation here — structure, key types, and reasoning.
 ### 14.1 Package layout
 
 ```
-moosd/
-├── cmd/moosd/            // main: flags, config, bootstrap-or-open DB, serve
+nl-moo/
+├── cmd/nl-moo/           // main: flags, config, bootstrap-or-open DB, serve
 ├── internal/world/       // Object model, permission checks, invariants,
 │   │                     // single-writer engine loop, snapshots
 │   ├── object.go         // Object, Property, Method, ObjID, flags
@@ -2041,6 +2041,8 @@ moosd/
 │   └── render.go         // Templates for mechanical and event prose
 └── internal/bootstrap/   // Ships the #0-#14 prototype and agent database
 ```
+
+The server executable is `nl-moo`, built from `cmd/nl-moo`. Earlier drafts called it `moosd`; the implementation chose `nl-moo` on Nov 16, 2026, and this document follows it since Dec 20, 2026.
 
 Note what is absent relative to a distributed design: no MCP endpoint, no sampling relay, no poll/submit tools, no audit worker, no reputation store, no peer-routing policy, no skill package. That absence is the point.
 
@@ -2083,7 +2085,15 @@ type Validator interface {
 
 ### 14.4 Configuration
 
-`moosd.toml`: listen addresses and TLS; Anthropic API key; the per-care-level model map; default quotas, budgets, and rate limits; hook rate limits; the hook depth limit (`hook_depth_limit`, default 4; Section 4.3); account creation (`open_registration`, default off; `registration_rate_limit`, default one per network address per hour; `self_registered_daily_budget`, default 0; Section 9.2); the player listeners (`telnet_listen`, default port 8888; `ssh_listen`, empty and so off by default; `ssh_host_key`, the path of the SSH host key; Section 9.2); parser stage-2 enable; retention windows; and a `mechanical_only` panic switch that disables all inference and runs the world on mechanical methods and NL methods' fallback rules alone (Section 4.3) — the thing an operator reaches for when the API is down or the bill is alarming, and a world that still half-works with it flipped is a world with its layering right.
+`nl-moo.toml`: listen addresses and TLS; `api_key_env`, the name of the environment variable that holds the Anthropic API key, never the key itself, so that the key cannot end up in a repository, and an unset or empty variable starts the server in `mechanical_only` mode with a note in its log; the per-care-level model map; default quotas, budgets, and rate limits; hook rate limits; the hook depth limit (`hook_depth_limit`, default 4; Section 4.3); account creation (`open_registration`, default off; `registration_rate_limit`, default one per network address per hour; `self_registered_daily_budget`, default 0; Section 9.2); the player listeners (`telnet_listen`, default port 8888; `ssh_listen`, empty and so off by default; `ssh_host_key`, the path of the SSH host key; Section 9.2); parser stage-2 enable; retention windows; and a `mechanical_only` panic switch that disables all inference and runs the world on mechanical methods and NL methods' fallback rules alone (Section 4.3) — the thing an operator reaches for when the API is down or the bill is alarming, and a world that still half-works with it flipped is a world with its layering right.
+
+**Finding and reading the file (decided Dec 20, 2026).**
+
+- **Where it is.** If `nl-moo` is started with `-config <path>`, it reads that file, and it is an error for the file not to exist. Otherwise it reads `nl-moo.toml` from the directory that holds the world's database, which `nl-moo` is given on its command line. If that default file does not exist, every option takes its documented default, and the log says so.
+- **Relative paths.** A path inside the file, such as `ssh_host_key`, is resolved against the directory that holds the file.
+- **Unknown keys are errors.** The server refuses to start when the file holds a key it does not know, and names the key, so a misspelling such as `hook_depth_limt` cannot silently leave an option at its default.
+
+The file sits beside the database, not in the current directory, because a Windows service starts in a system directory rather than the operator's, where a file looked up in the current directory would never be found, and because keeping the database, its configuration, and its SSH host key in one folder makes a world one folder to back up or move.
 
 ---
 
@@ -2237,7 +2247,7 @@ This section collects ideas that are deliberately deferred: they are outside the
 - **Telnet front end.** Reads and writes lines, renders events to wrapped text with optional ANSI color, and prints the latency beat. Its option negotiation is decided in Section 9.2 ("Connections"): it refuses every option except NAWS (RFC 1073), so the wrap width follows the client's window unless the player sets `@option width=`. Options that classic MUD clients use, such as GMCP or MSDP, are possible later additions but are not part of this entry.
 - **Custom-client front end.** Carries the same structured events that the event bus already produces, rather than pre-rendered text, and leaves the final rendering to the client. "Advanced terminal features" is not yet defined; candidate features (proposal) include a separate, editable input line with history; split panes for room description, conversation, and command output; a structured progress indication while an inference is pending; local aliases; and catch-up on missed events using the sequence numbers of Section 10. The wire format is open; a framed stream of JSON messages is the obvious starting point because the server already deals in JSON effects documents.
 
-**Configuration.** Both listen addresses belong in `moosd.toml` (Section 14.4), and each port should be independently enabled or disabled so that an operator can run telnet only, the custom client only, or both. The specific port numbers are proposals: the telnet port should default to a conventional MOO port (LambdaMOO's servers commonly used 7777 or 8888) rather than port 23, which requires elevated privileges on most systems, and the custom-client port should default to a fixed, documented port above 1024 so that the client knows where to connect without being told.
+**Configuration.** Both listen addresses belong in `nl-moo.toml` (Section 14.4), and each port should be independently enabled or disabled so that an operator can run telnet only, the custom client only, or both. The specific port numbers are proposals: the telnet port should default to a conventional MOO port (LambdaMOO's servers commonly used 7777 or 8888) rather than port 23, which requires elevated privileges on most systems, and the custom-client port should default to a fixed, documented port above 1024 so that the client knows where to connect without being told.
 
 **Open points.**
 
