@@ -1868,7 +1868,7 @@ Agents get one non-standard capability: a contract may include a `propose` effec
 - **What the player sees.** The session shows the summary and a diff: the old and new value of each property, a line-by-line diff of a method's body and of its contract, and each move or creation in words. Then it asks "Save it? (yes/no)".
 - **Confirming.** The player's next line answers. `yes` accepts and `no` declines; any other line cancels the proposal and is then parsed as an ordinary command. A session holds at most one pending proposal, and a new one replaces it. A proposal expires after 10 minutes or when the session ends, and it is never stored in the database.
 - **Whose authority.** An accepted proposal runs as a new invocation by the confirming player, with the player's own authority, not the agent's. Every permission check of Section 7.4 is made against the player, and a `save_method` passes the same save-time checks as `@program/raw` (Section 4.5), with the player as the method's owner unless the method already exists. This matters because the agents are wizard-owned: a proposal committed with their authority could change anything in the world.
-- **If the world changed meanwhile.** An accepted proposal is validated again against the world as it stands at confirmation. If it no longer passes, nothing commits, and the player is told which change failed and why, so the agent can draft a new proposal.
+- **If the world changed meanwhile (decided Dec 20, 2026).** An accepted proposal is validated again against the world as it stands at confirmation, with every check made against the player. If it no longer passes, because another player changed the world while this one was deciding, the invocation ends in a refusal in the sense of Section 8.6, not a failure: nothing commits, nobody receives a diagnostic, and the player sees a reason that names the change that no longer passes and what changed, such as "Not saved: `lamp.rub` was changed by Bob after this proposal was drafted." The same holds when one of its changes is something the player may not do. A refusal fits because nothing is broken: the world worked as built, and no owner has anything to fix. The agent gets no result back, because the accepted proposal runs as the player's own invocation, not as a call from the agent. It learns of the refusal on the player's next turn with it, because the orchestrator adds the reason to the agent's `conversation` binding (above), and it can then draft a new proposal.
 - **The record.** An accepted proposal is logged in `events` and `executions` like any other invocation, with the player as its invoker. A saved method's `method_versions` row (Section 5) names the player in `saved_by`.
 
 ---
@@ -2255,6 +2255,14 @@ This section collects ideas that are deliberately deferred: they are outside the
 - **Authentication on the custom port.** It can reuse the telnet `connect` command, or it can use a structured login message. Either way, passwords stay argon2id-hashed, and nothing about the custom port should weaken the login rules that apply on the telnet port.
 - **Protocol versioning.** A custom client and server will evolve at different rates, so the custom protocol should carry a version number from its first message, even if only version 1 ever exists.
 - **The client itself.** This entry assumes the client is a separate program, most likely written in Go to share types with the server. Where it lives (this repository or its own) and whether it is built at all are decisions for when the enhancement is scheduled.
+
+### 18.2 Shelved proposals
+
+**What it is.** A way to keep a proposal (Section 11.3) as a draft instead of losing it, whether the player is not ready to accept it yet or it was refused at confirmation because the world changed, and to list and revive drafts later, possibly in a later session.
+
+**Why.** A proposal expires after 10 minutes or when the session ends, and it is never stored in the database, so a builder who is interrupted, or whose proposal is refused at confirmation, has to rebuild the change through a new conversation with the agent. With drafts, the Programmer could offer to shelve a change and pick it up again.
+
+**How it fits.** A draft needs somewhere to live outside the pending slot of a session, such as a `drafts` table (Section 5) or a property on the player (proposal), plus commands to list, show, revive, and discard drafts. Reviving a draft would present it as a new proposal, so it would be validated at confirmation like any other, and nothing about a proposal's authority would change. It touches Section 17 item 7, which asks whether agent conversations should outlast a session. Until this is scheduled, proposals stay unstored, as Section 11.3 says.
 
 ---
 
