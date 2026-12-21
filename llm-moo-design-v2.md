@@ -828,7 +828,7 @@ Decided Dec 14, 2026 (open point 9). Every limit can be raised later without cha
 - **Work:** at most 100,000 steps across the whole call tree, where a step is one expression node evaluated, one list element touched by a function, or one hop of an `inside` walk. In Go this is at most a few milliseconds.
 - **Executions:** at most 64 executions in one call tree, mechanical and NL alike. The vending machine of Section 8 uses 3.
 
-Exceeding either is an evaluation error (see Runtime errors): nothing is committed, the player sees an in-world fizzle, and the object's owner receives a diagnostic naming the limit. Wizards may raise both on infrastructure objects, as they may raise `Budget`.
+Exceeding either is an evaluation error (see Runtime errors): nothing is committed, the player sees an in-world fizzle, and the object's owner receives a diagnostic naming the limit. Both limits are fixed, and no one can raise them, a wizard included (decided Dec 21, 2026): nothing shipped comes near either, and an override per object would need a field, a command, and rules for who may use it. If a real world ever reaches one, a world-wide setting in `nl-moo.toml` is the smallest change, and adding it later breaks nothing.
 
 **Random draws.** `Draws` is kept rather than deferred. The server already makes draws for NL methods (Section 7.6), so letting a rule use them costs a few lines, and without them any method involving chance, even a coin flip, would have to be an NL method.
 
@@ -2425,6 +2425,8 @@ the spout...
 27. **Who may read a method's body?** *(Added and decided Dec 21, 2026.)* Section 9.3 said that `@show` and `@methods` were subject to `r` bits, but a method had only an `x` bit, so nothing said who could read a body. Raised by the Dec 21 review of the implementation plan against this design. The decision adds an `r` bit to methods, set by default, as LambdaMOO's verbs had; clearing it hides only the body, the rule, and `Reads` from everyone but the owner and wizards, and the contract stays visible to all. Section 4.4, "Who may read a method", gives the details.
 
 28. **What are the world budget's setting and the per-room hook cap?** *(Added and decided Dec 21, 2026.)* Section 4.3 charged hooks on wizard-owned objects to a world budget set by the operator, and Section 12.5 listed a per-room cap on hooks, but Section 14.4 named neither and the cap had no number. Nothing said what unit a budget counts, what the default quota and budget settings are called, or what happens to a hook run over a rate limit. Raised by the Dec 21 review of the implementation plan against this design. The decision: budgets count inferences; `nl-moo.toml` holds `default_quota` (20), `default_daily_budget` (200), `builder_daily_budget` (100), `world_daily_budget` (1,000), `hook_rate_per_object` (6 a minute), `hook_burst` (3), and `hook_rate_per_room` (20 a minute, burst 6, over the room and everything directly in it); only NL hook runs count against the hook limits, and a run over a limit is skipped. Section 12.5 gives the details.
+
+29. **How does a wizard raise the step and execution limits?** *(Added and decided Dec 21, 2026.)* Section 4.5 said that wizards may raise the per-invocation limits of 100,000 steps and 64 executions on infrastructure objects, but no field, setting, or command did so. Raised by the Dec 21 review of the implementation plan against this design. The decision: both limits are fixed in this version, and the sentence is gone. Section 4.5, "Limits", gives the reason.
 
 ---
 
