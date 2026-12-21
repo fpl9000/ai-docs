@@ -185,7 +185,7 @@ type Object struct {
     Aliases  []string    // Alternate names the parser may match: ["lamp"].
     Location ObjID       // Containment: the one object this object is inside.
     Contents []ObjID     // Inverse of Location, maintained by the engine.
-    Flags    ObjFlags    // Bit set: Player, Room, Exit, Wizard, Programmer, Fertile, Frozen.
+    Flags    ObjFlags    // Bit set: Player, Room, Exit, Wizard, Programmer, Fertile, Frozen, Vehicle.
     Props    map[string]Property
     Methods  map[string]Method
 }
@@ -323,7 +323,7 @@ When an NL method has no fallback of its own, the engine looks up the inheritanc
 
 **Compiling a body into a rule.** Many NL methods turn out to be pure state logic with prose attached, and those are cheaper, faster, and more reliable as rules (Section 12.3). When a builder saves or edits an NL method, `@program` offers to *compile* it: one inference, charged to the builder's budget (Section 12.5), in which the Programmer (Section 11.1) translates the body into a `MechanicalRule` under the same contract. The result is one of two things, and the Programmer says which:
 
-- **A faithful replacement.** If the body never decides anything (every outcome is fully determined by state), the compiled rule reproduces it, and the builder can accept it as the method's whole program. The method becomes mechanical: its body is cleared, and the old body survives in the method's version history (which plan item B9 proposes adding).
+- **A faithful replacement.** If the body never decides anything (every outcome is fully determined by state), the compiled rule reproduces it, and the builder can accept it as the method's whole program. The method becomes mechanical: its body is cleared, and the old body survives in the method's version history, the `method_versions` table of Section 5.
 - **An approximate fallback.** If the body exercises judgment that no rule can capture, the compiled rule is a plainer version that makes the same kinds of state changes with fixed messages, and the builder can accept it as the method's fallback.
 
 Either way, the builder sees the rule in `@show` form, may run `@dryrun` with both the body and the rule on the same situations to compare their effects, and must accept it before it is saved, so a wrong compilation is never silent. The saved rule records in `RuleFrom` the method version whose body it was compiled from. When the builder later edits the body of a method that has a compiled fallback, `@program` notes that the fallback was compiled from the old body and offers to recompile it, keep it, or drop it; it never changes the fallback silently. Hand-written fallbacks (`RuleFrom` 0) get the same prompt when the body changes, worded as a reminder rather than an offer to recompile.
@@ -1478,7 +1478,7 @@ Every intermediate value is a read. Resolving `caller.location.description` read
 - *Objects per snapshot.* A whole snapshot describes at most 200 distinct objects. Past that, the builder stops expanding lists and adds markers.
 - *String length.* A string value longer than 4,000 characters is cut there, with a marker such as `"...[2,310 more characters]"`, so that one long description cannot fill a prompt.
 
-Reads matter only to NL methods. A mechanical rule runs on the writer goroutine and reads whatever its expressions read, under its own work limit (Section 4.5, "Limits"), so a rule has no `Reads` and no snapshot.
+Reads matter only to NL methods. A mechanical rule runs on the writer goroutine and reads whatever its expressions read, under its own work limit (Section 4.5, "Limits"), so a rule has no declared `Reads` and no snapshot. The `Reads` stored with a mechanical method is computed from its rule at save time for `@show` and the Programmer (Section 4.5, "How the other `Method` fields apply"), and nothing uses it to build a prompt.
 
 **Save-time checks.** For every selector in a method's contract, rule, and `Reads`, `@program` checks that it parses as the right kind, that its root is allowed in that place and for that kind of method by the table above, that it is within the length and fan-out limits, that each explicit cap is at most 100, and that `*` appears only in a wizard-owned method's contract. A selector that fails any check stops the save, with a message that names the selector and the rule it broke.
 
@@ -1909,7 +1909,7 @@ The message names the new object through `id()` and the typed name rather than t
 
 Cases are tried in order, so the `is_json` case is reached only when the line has `to` and `args.to` exists. A property that does not exist yet is added by the `set_prop` (Section 7.8), which needs the player to own the object or be a wizard (Section 4.4) and is rejected if a descendant of the object already defines the name (Section 4.2, "Keeping one definition per name"); a property that exists keeps its type and schema (Section 4.2), and the player must own it or it must have the `w` bit. Session settings, which `@set width=` used to change, belong to the built-in `@option` (Section 9.2).
 
-`@pronouns <set>` sets the player's own `pronouns` property (Section 4.5, Templates), from a preset, `he/him`, `she/her`, `they/them`, or `it/its`, or from five custom forms such as `@pronouns xe/xem/xyr/xyrs/xemself`. Its contract is `{"runs_as": "player", "writes": [{"prop": "caller.pronouns", "type": "map"}], "messages": ["caller"]}`. Its rule has one case per preset, each writing a literal map, such as `{"when": "lower(trim(args.argstr)) == 'they/them'", "result": "ok", "effects": [{"op": "set_prop", "obj": "caller", "prop": "pronouns", "value": {"subj": "they", "obj": "them", "poss": "their", "possp": "theirs", "refl": "themselves", "plural_verbs": true}}], ...}`, then a case that refuses with a usage message unless `len(split(args.argstr, '/')) == 5`, and an `else` that builds the map from the five forms:
+`@pronouns <set>` sets the player's own `pronouns` property (Section 4.5, Templates), from a preset, `he/him`, `she/her`, `they/them`, `it/its`, or Spivak's `e/em`, or from five custom forms such as `@pronouns xe/xem/xyr/xyrs/xemself`. Its contract is `{"runs_as": "player", "writes": [{"prop": "caller.pronouns", "type": "map"}], "messages": ["caller"]}`. Its rule has one case per preset, each writing a literal map, such as `{"when": "lower(trim(args.argstr)) == 'they/them'", "result": "ok", "effects": [{"op": "set_prop", "obj": "caller", "prop": "pronouns", "value": {"subj": "they", "obj": "them", "poss": "their", "possp": "theirs", "refl": "themselves", "plural_verbs": true}}], ...}`, then a case that refuses with a usage message unless `len(split(args.argstr, '/')) == 5`, and an `else` that builds the map from the five forms:
 
 ```json
 { "op": "set_prop", "obj": "caller", "prop": "pronouns",
@@ -2251,7 +2251,7 @@ type Validator interface {
 - **One writer goroutine** owns all state mutation. It receives `func(*World) (CommittedTx, error)` closures on a channel, applies them, persists via `Store.Commit`, and publishes events. A text world's write rate is trivially within one goroutine's capacity, and the bugs this prevents are worth more than the parallelism it forgoes.
 - **Readers** use `atomic.Pointer[World]` to an immutable world value refreshed after each commit. Reads never block writes or each other. The writer must **not** deep-copy the world per commit: it copies only dirty objects into a fresh map layered over the previous version (structural sharing), so commit cost tracks the size of the change, not the size of the world.
 - **Per-session goroutines** handle sockets, parsing, and output.
-- **Per-invocation goroutines** in `exec` wait on interpreter latency with `context` timeouts (default 30 s, then fizzle with an in-world message).
+- **Per-invocation goroutines** in `exec` wait on interpreter latency with `context` timeouts (default 30 s; then the method's fallback rule runs, or the nearest ancestor's, as Section 4.3 says, and only with neither does the invocation fizzle with an in-world message).
 - **The interpreter's queue** is a single priority queue draining to the provider under a concurrency limit (Section 15.4).
 
 ### 14.4 Configuration
