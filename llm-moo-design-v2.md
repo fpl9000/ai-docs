@@ -3,7 +3,7 @@
 **Status:** Draft for review  
 **Author:** Claude (with Fran Litterio)  
 **Date:** 2026-07-14  
-**Last updated:** 2026-12-20  
+**Last updated:** 2026-12-21  
 **Implementation language (server):** Go  
 **Client:** Line-oriented text over TCP (telnet, SSH, or a custom client)
 
@@ -344,7 +344,7 @@ A builder may override a mechanical method with an NL method on a child object w
 **Which hooks fire, and when (decided Dec 15, 2026).** There are four hooks, and each is a method with the signature `system:<hook>`:
 
 - **`on_exit` and `on_enter`.** Every committed move fires `on_exit` on the object's old location and then `on_enter` on its new one. A move out of `#-1`, such as placing a newly created object, fires only `on_enter`, and a move into `#-1` fires only `on_exit`. If one invocation moves the same object more than once, each move fires its own pair of hooks, in the order the moves happened. Moves the engine makes itself, such as sending a disconnected player home, fire hooks like any other move.
-- **`on_hear`.** A message of kind `say` or `emote` fires `on_hear` on the room it was said in and on every object in that room except the speaker. A message addressed to one recipient, such as a whisper or a page, fires no hook, so nothing can overhear it.
+- **`on_hear`.** A message of kind `say` or `emote`, which is a message whose `kind` field is set (Section 7.3, "Speech"), fires `on_hear` on the room it was said in and on every object in that room except the speaker. A message addressed to one recipient, such as a whisper or a page, fires no hook, so nothing can overhear it.
 - **`on_tick`.** Fires periodically, only on an object whose `tick_interval` property is set, in seconds. The engine never fires it more often than once a minute, and only a wizard may set an interval shorter than five minutes, because a tick spends inference even when no player is near.
 
 `on_hear` is not how players hear speech. A `say` produces a message, and the engine delivers its text to every connected player in scope by the "who hears" rule of Section 7.3, with no hook and no inference. `on_hear` exists only for objects that react to speech, such as an NPC that answers or a parrot that repeats it. The generic player `#7` defines no hooks.
@@ -355,7 +355,7 @@ A hook fires on an object only if the object or one of its ancestors defines a m
 
 - **`on_enter`.** `object`, the object that arrived; `from`, where it came from (`#-1` for an object that was just created); and `by`, the object whose method made the move.
 - **`on_exit`.** `object`, the object that left; `to`, where it went (`#-1` if it went nowhere); and `by`, as for `on_enter`.
-- **`on_hear`.** `speaker`, the object that spoke; `kind`, either `"say"` or `"emote"`; and `text`, the words as the speaker gave them, not the narrated line that players see.
+- **`on_hear`.** `speaker`, the object that spoke, which is the object whose method wrote the message; `kind`, either `"say"` or `"emote"`, from the message's `kind`; and `text`, the words as the speaker gave them, from the message's `words`, not the narrated line that players see (Section 7.3, "Speech").
 - **`on_tick`.** `time`, when this tick was due; and `last`, when the previous tick of this object ran, or empty for its first tick.
 - **`accept`.** `object`, the object being moved; `from`, where it is now; and `by`, as for `on_enter`, so that a destination can refuse moves made by a particular exit or tool.
 
@@ -596,6 +596,13 @@ type MessageTmpl struct {
                                                   // in the third person. Rarely
                                                   // needed when the text uses
                                                   // you() (see Templates).
+    Kind    string     `json:"kind,omitempty"`    // "say" or "emote" to mark the
+                                                  // message as speech, which fires
+                                                  // on_hear; omitted for narration
+                                                  // (Section 7.3, "Speech").
+    Words   Expr       `json:"words,omitempty"`   // With Kind, and only with it: the
+                                                  // speaker's own words, such as
+                                                  // args.argstr. Must be a string.
 }
 
 type Expr string     // Source text of a guard or value expression (grammar below).
@@ -604,7 +611,7 @@ type Selector string // A Section 7.2 selector: "this", "caller.location", "#412
 type Result string   // "ok" | "refuse"
 ```
 
-Parsing is strict, as Section 7.4 step 1 requires of effects documents: unknown fields are rejected, `v` must be `1`, `set_prop` must carry exactly one of `obj` and `obj_expr`, exactly one of `prop` and `prop_expr`, and exactly one of `value` and `expr`, `move` must carry `to`, `call` must carry `method` and is the only op that may carry `then`, an outcome may carry `return` only when its `result` is `"ok"`, `create` must carry `ref`, `parent`, and exactly one of `name` and `name_expr` and may carry `owner` only in a wizard-owned method, and fields that do not belong to an op (a `to` on a `set_prop`, say) are errors rather than being ignored. A literal `"value": null` is legitimate and means "set the property to null"; it is distinct from omitting `value`.
+Parsing is strict, as Section 7.4 step 1 requires of effects documents: unknown fields are rejected, `v` must be `1`, `set_prop` must carry exactly one of `obj` and `obj_expr`, exactly one of `prop` and `prop_expr`, and exactly one of `value` and `expr`, `move` must carry `to`, `call` must carry `method` and is the only op that may carry `then`, an outcome may carry `return` only when its `result` is `"ok"`, `create` must carry `ref`, `parent`, and exactly one of `name` and `name_expr` and may carry `owner` only in a wizard-owned method, a message's `kind` must be `"say"` or `"emote"` and must come with `words`, and `words` must not appear without `kind`, and fields that do not belong to an op (a `to` on a `set_prop`, say) are errors rather than being ignored. A literal `"value": null` is legitimate and means "set the property to null"; it is distinct from omitting `value`.
 
 Three design choices in these types deserve a sentence each:
 
@@ -1238,6 +1245,19 @@ A scope that does not resolve to a valid object (a path through `#-1`, say) is a
 
 **Text for one reader.** A message may carry `personal`, a map from an object ID to the text that object reads instead of `text`, as in `{ "scope": "caller.location", "text": "Fran takes the brass lamp.", "personal": { "#88": "You take the brass lamp." } }`. A rule produces it from templates that use `you()` (Section 4.5, Templates), and an NL method may write it too, which spares it the pair of messages joined by `exclude`. Every key must be a player who hears the message and is not excluded; any other key is a validation failure. In the event log, `text` is logged as before, and each personal text is a recipient-scoped event for its reader, who does not also receive `text`.
 
+**Speech (decided Dec 21, 2026).** A message may be marked as speech, which is what fires `on_hear` (Section 4.3). It carries two more fields, as in `{ "scope": "caller.location", "kind": "say", "words": "Hello there.", "text": "Fran says, \"Hello there.\"", "personal": { "#88": "You say, \"Hello there.\"" } }`:
+
+- **`kind`** is `"say"` or `"emote"`. A message without it is narration, as before, and fires no hook.
+- **`words`** is the speaker's own text, a string, required with `kind` and an error without it. A rule computes it with an expression, such as `args.argstr` (Section 4.5, the `words` field of `MessageTmpl`); an NL method writes it directly. `text` and `personal` still say what players read, so the narrated line and the words a hook receives can differ, as `on_hear`'s payload requires (Section 4.3, "What a hook receives in `event`").
+
+Three rules keep speech safe and small:
+
+- **The speaker is the object whose method wrote the message**, its `this`, and is not a field, so no method can put words in another object's mouth. The `say` and `emote` methods on `#7` run with `this` bound to the player who typed them (Section 12.1), so the player is the speaker. NL methods may mark speech too, so that an NPC's answer can fire another object's `on_hear`, as Section 4.3, "Hooks firing hooks", expects; the hook depth limit there still stops loops.
+- **Speech is said in a place.** The message's scope must resolve to an object without the `player` flag, such as a room or a vehicle; `kind` on a message addressed to one player is a validation failure (Section 7.4, step 2). A whisper or a page is therefore always a plain message and fires no hook, as Section 4.3 says.
+- **No contract change.** Speech is a message to a scope the contract's `Messages` already allows, so a contract needs no new field to permit it.
+
+In the event log (Section 5), a speech message is a room-scoped `said` or `emoted` event, not an ordinary message event, and its payload holds the speaker, the kind, and the words as well as the text, the exclusions, and the readers of personal texts (Section 10, "Event scope"). The engine builds each `on_hear` hook's `event` from that payload. Making `say` and `emote` built-ins that emit these events was considered and rejected: Section 12.1 keeps them methods so that a programmer can override them, and NPCs need to speak from NL methods.
+
 **Grammar in NL prose.** The interpreter writes its messages itself, so it needs the facts a template uses: Section 7.7 puts every object's text properties into the prompt, and the fixed instructions tell the model to use the object's pronouns, to give a proper name no article, and never to change the capitalization of a name. The validator cannot check grammar, so this is guidance rather than enforcement.
 
 **Calls.** An NL method calls another method with a `call` entry in `effects`, of the same shape a rule uses (Section 4.5): `{ "op": "call", "obj": "#2078", "method": "debit", "args": { "amount": 5 } }`. Its target and method must match a `CallRule` of the contract. As in a rule, a call is a sequence point: the effects listed before it are resolved against the state at the previous sequence point and are applied before the callee runs, and the effects and messages listed after it are resolved against the state the callee left (Section 8.6). How the model learns what the callee did before writing the rest of its document is covered in Section 8: an inlined callee's execution is written by the same model in the same response (Section 8.3), and any other callee is reached by a tool call (Section 8.4).
@@ -1822,7 +1842,7 @@ Other text properties, such as `proper` and `article`, are set with `@set`.
 
 A shared world only feels shared if Player B sees the genie Player A summoned.
 
-1. **Emission.** Every committed transaction appends typed events: `moved`, `prop_set` (only for `r`-readable properties — secret state changes emit nothing), `said`, `emoted`, `method_result`, `object_created`, `connected`/`disconnected`, `flag_set` (a change to an object's flags, such as `@wizard`; Section 9.2), and `method_removed` and `prop_removed` (Section 9.3, "Removing a method" and "Removing a property").
+1. **Emission.** Every committed transaction appends typed events: `moved`, `prop_set` (only for `r`-readable properties — secret state changes emit nothing), `said` and `emoted` (from messages marked as speech, Section 7.3, "Speech"), `method_result`, `object_created`, `connected`/`disconnected`, `flag_set` (a change to an object's flags, such as `@wizard`; Section 9.2), and `method_removed` and `prop_removed` (Section 9.3, "Removing a method" and "Removing a property").
 2. **Scoping.** Each event has at most one audience: the players directly inside its `room`, or its one `recipient` (see "Event scope" below). The bus delivers an event to a session if the player is directly inside that room and not excluded, or is the recipient. There is no global firehose for ordinary players; wizards may subscribe world-wide, and only they see an event with neither a `room` nor a `recipient`.
 3. **Delivery.** Each session has a bounded queue; the session goroutine drains it and writes text. Sequence numbers let a reconnecting player catch up on what they missed, served from in-memory ring buffers so the hot path never touches SQLite: one per room for room-scoped events, and a small one per player for recipient-scoped events. The `events` table remains the durable log, consulted only for scrollback beyond the rings.
 4. **Rendering.** Players read only text that something wrote as text. There are three sources of it, in descending order of frequency, and **none of them costs an extra inference**:
@@ -1957,7 +1977,7 @@ The bootstrap database ships wizard-owned, fertile, frozen prototypes: `#1` root
 `#-1` is not an object. It is the value of `Parent` for an object with no parent (Section 4.1), so it heads the tree, and it is also the location of anything that is not inside something else; `$nothing` names it. Every other object in the bootstrap database is owned by `#2`, and `#2` owns itself, as LambdaMOO's `#2` does. A few placements deserve a sentence:
 
 - **`#2` is a player** like any other, a child of `#7` with the `Player` and `Wizard` flags set (Section 4.1). It exists so that the bootstrap database has an owner with wizard rights; an operator connects as `#2` to create the first real wizards.
-- **`#7` holds the speech commands (decided Dec 17, 2026).** `say`, `emote`, `whisper`, and `page` are mechanical methods on `#7`, the generic player, not on `#3`, the generic room, as LambdaCore's `say` and `emote` are. The parser searches the player first (Section 9.1, step 5), so a player can speak wherever they are, including inside a vehicle that does not descend from `#3`, and the "who hears" rule (Section 7.3) already delivers speech to whoever is directly inside the speaker's location, whatever kind of object that is. The cost is that a room cannot replace these commands by overriding them, because the player's method is found first. A room that wants to react to speech does it with an `on_hear` hook (Section 4.3), and a programmer who wants different speech overrides the method on their own player object.
+- **`#7` holds the speech commands (decided Dec 17, 2026).** `say`, `emote`, `whisper`, and `page` are mechanical methods on `#7`, the generic player, not on `#3`, the generic room, as LambdaCore's `say` and `emote` are. The `say` and `emote` rules mark their messages as speech with `kind` and `words` (Section 7.3, "Speech"), so that they fire `on_hear`; `whisper` and `page` address one player and do not. The parser searches the player first (Section 9.1, step 5), so a player can speak wherever they are, including inside a vehicle that does not descend from `#3`, and the "who hears" rule (Section 7.3) already delivers speech to whoever is directly inside the speaker's location, whatever kind of object that is. The cost is that a room cannot replace these commands by overriding them, because the player's method is found first. A room that wants to react to speech does it with an `on_hear` hook (Section 4.3), and a programmer who wants different speech overrides the method on their own player object.
 - **`#6` descends from `#5`**, because a container is a thing that can hold things, so it inherits `take`, `drop`, and `give` and adds open, close, and lock. It also overrides `accept`, which it inherits from `#1` as a refusal, to accept while it is open (Section 4.3); `#3` and `#7` override `accept` to accept everything.
 - **`#8` descends from `#5`, not from `#7`.** An NPC is a thing that talks, not a player: it never connects, has no password or session, and does not hold the `Player` flag, which is set on each object rather than inherited. A builder who wants an NPC called "she" or "they" sets its `pronouns` (Section 4.5, Templates).
 - **The agents descend from `#5`, not from `#8`.** Their behavior comes from their own methods (Section 11.3), and inheriting `#8`'s `on_hear` hook would spend an inference on every `say` in their room unless each agent overrode it.
@@ -2293,6 +2313,8 @@ the spout...
 16. **Can `@show` display a property?** *(Added Dec 20, 2026.)* Section 4.2 says the read-only `quota` property can be read "in a rule, a snapshot, or `@show`", but Section 9.3 defines only `@show <object>.<method>`, which prints a method's body and contract. If `@show` is meant to display properties as well, its argument `<object>.<name>` is ambiguous when the object has both a property and a method of that name, which Section 4.2 allows, because properties and methods are separate namespaces ("Keeping one definition per name"). LambdaCore avoided the ambiguity with two separators, `@show obj.prop` for a property and `@show obj:verb` for a verb. The choices include: `@show` shows methods only and Section 4.2's mention of it is corrected; a separate command shows properties; methods are written with a different separator, which would change `@program`, `@rmmethod`, and `@dryrun` too; or `@show` shows both when both exist. Undecided; it is needed by M7 of the implementation plan, which builds `@show`. Raised while writing Section 4.2, "Keeping one definition per name".
 
 17. **What happens to the children of a recycled object?** *(Added Dec 20, 2026.)* Section 9.3 lists `@recycle`, but no section says what becomes of the objects whose parent is recycled. LambdaMOO's `recycle()` gave each child the recycled object's parent. In NL-MOO that reparent would follow the rules of `@chparent` (Section 4.2, "Keeping one definition per name"; Section 9.3, "Changing a parent"): it cannot clash, because the new parent's chain is part of the old one, and it deletes the children's own values for the properties defined on the recycled object. The alternative is to refuse to recycle an object that still has children, as the M1 code anticipates for objects that other objects are attached to, so that a builder reparents or recycles the children first. Undecided; it is needed by M7, which builds `@recycle`. Raised while writing Section 9.3, "Changing a parent".
+
+18. **How is a message marked as speech?** *(Added and decided Dec 21, 2026.)* Section 4.3 fires `on_hear` on "a message of kind `say` or `emote`" and gives the hook the speaker's own words, but no message field said that a message was speech or held those words, so the `say` rule on `#7` could not fire the hook. Raised by a review of the implementation plan against this document, because milestone M2 builds the effects-document format. The decision, in Section 7.3 ("Speech"), adds two optional message fields, `kind` and `words`, for rules and NL methods alike. The speaker is always the object whose method wrote the message, a speech message must be addressed to a place rather than to one player, and contracts are unchanged.
 
 ---
 
