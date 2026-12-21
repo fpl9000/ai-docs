@@ -2492,6 +2492,7 @@ This section collects ideas that are deliberately deferred: they are outside the
 **Why it waits.** Storing an alias is the easy part, in a table of its own (Section 5) or a property on the player. The hard part is turning one resolved line into a pattern: deciding which words name an object, which are free text, and which are fixed, and then matching that pattern ahead of the grammar without capturing lines that mean something else. Nothing else in the design depends on it, and every stage-2 parse is already echoed to the player (Section 9.1), so the first release learns how often players rephrase before building anything to remember their phrasings.
 
 **How it fits.** A stored alias would rewrite a line before stage 1, as the shorthand for `say` and `emote` does, so the method it reaches sees an ordinary stage-1 match. It must never reach a built-in or a method that sets `RunsAs: player`, for the same reason stage 2 cannot (Section 4.4).
+
 ---
 
 *End of document.*
