@@ -289,7 +289,7 @@ type Method struct {
 }
 ```
 
-**Mechanical methods** have no prose body. Their behavior is a small declarative rule: guard conditions over properties, plus a fixed effect list with template messages (Section 4.5 defines its precise format). `take`, `drop`, `give`, `look`, and the generic container's open/close/lock are mechanical on the shipped prototypes.
+**Mechanical methods** have no prose body. Their behavior is a small declarative rule: guard conditions over properties, plus a fixed effect list with template messages (Section 4.5 defines its precise format). `take`, `drop`, `give`, `look`, and the generic container's open/close/lock/unlock are mechanical on the shipped prototypes.
 
 Mechanical methods are not a compromise or an optimization of last resort — they are the correct implementation for the majority of a MOO's verbs, because those verbs are *fully determined by state* and need interpretation only for flavor. Taking a lamp involves no judgment: either it is takeable and present, or it is not. Spending three seconds and a fraction of a cent to have a language model discover this is waste, and it makes the world feel broken to anyone whose fingers remember what `take lamp` used to cost.
 
@@ -902,6 +902,37 @@ That is indistinguishable in form from what the interpreter would have returned 
 ```
 
 The contract is `{"writes": [{"prop": "this.open", "type": "boolean"}], "messages": ["caller", "caller.location"]}`, and the literal `true` is checked against the `boolean` type at save time. Note that `this.open` and `this.locked` are used as guards directly, which is legal only because those properties hold booleans; if a builder stored `"yes"` in `locked`, the guard would fail with a type error rather than quietly treating a non-empty string as true. Because the method is found through inheritance, opening Michelle's chest `#2080`, a child of `#6`, binds `this` to `#2080`, and the effect writes `#2080.open`, which Section 4.4 permission-checks against the method's owner, the wizard who owns `#6`.
+
+**Locking (decided Dec 21, 2026).** `#6` also has mechanical `lock` and `unlock` methods, with the signature `this none none` and `x` clear like the other shipped commands (Section 12.1), and one property beyond `open` and `locked`: `key`, an object reference or null, null by default, with the `r` and `c` bits, so that each container's owner holds their own copy and can set it with `@set`. Who may lock and unlock follows from `key`:
+
+- **With a key.** Anyone carrying the key, at any depth, may lock and unlock the container, so a chest can be shared by handing out its key.
+- **With no key.** Only the container's owner may lock and unlock it.
+
+A container must be closed before it is locked, and `open` already refuses a locked one. The contract of each is `{"writes": [{"prop": "this.locked", "type": "boolean"}], "messages": ["caller", "caller.location"]}`, and `unlock`'s rule is:
+
+```json
+{
+  "v": 1,
+  "cases": [
+    { "when": "!this.locked",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "{this} {conj(this, 'are')} not locked." } ] },
+    { "when": "this.key != null && !(valid(this.key) && inside(this.key, caller))",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "You don't have the key." } ] },
+    { "when": "this.key == null && caller != this.owner",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "Only {the(this.owner)} can unlock {this}." } ] }
+  ],
+  "else": {
+    "result": "ok",
+    "effects":  [ { "op": "set_prop", "obj": "this", "prop": "locked", "value": false } ],
+    "messages": [ { "scope": "caller.location", "text": "{you(caller)} {conj(caller, 'unlock')} {this}." } ]
+  }
+}
+```
+
+`lock` is the same with its first case refusing a container that is already locked, a second refusing one that is open ("You need to close {this} first."), and `true` in place of `false`. A key that has been recycled makes `valid(this.key)` false, so nobody can use it until the owner sets a new one. Anything more elaborate, such as a combination lock, is an override a programmer writes on their own container. An owner-only lock with no `key` property was considered and rejected, because a lock only its owner can open makes a locked chest useless to anyone else.
 
 A short third case shows why evaluating against the pre-effect state is the convenient choice. The generic exit's `go` method moves the caller to the exit's destination and tells both rooms:
 
@@ -1678,7 +1709,7 @@ The arguments of `@tier` and `@freeze` are not yet defined. `@report`, which Sec
 
 **How wizard-only commands are enforced.** Each wizard-only built-in begins by reading the `Wizard` flag on the typing player's own object, which is the only record of wizardhood (Section 4.1). It reads the flag on the writer goroutine when the command runs, so a player whose flag was cleared a moment earlier is refused. If the flag is clear, the player sees "Only wizards may do that." and nothing else happens: nothing changes, and no inference is spent. The check is in the built-in's Go code, not on any object, so no builder can override it, extend it, or reach around it, and because no code can run a built-in, the only way to use one is to be a wizard and type it. Beyond that check, a wizard-only built-in follows the same rules as the others; a wizard already passes every check of Section 4.4.
 
-**Who may program (decided Dec 20, 2026).** Building is open to every player and programming is not, as in LambdaMOO, where creating objects needed only quota and writing a verb needed the programmer bit. A player may write methods only if their own object has the `Programmer` flag or the `Wizard` flag (Section 4.1). None of the building commands writes a method: `@dig`, `@create`, `@describe`, `@set`, `@rmprop`, `@pronouns`, `@chparent`, `@recycle`, and `@perms` change objects, properties, parents, and permission bits. A builder without the flag still gets behavior, by making children of fertile prototypes, such as a chest made from the generic container `#6`, which can already open, close, and lock. Apart from the wizard-only `@program/raw` and the bootstrap loader, methods are written in only two places and removed in only one, and the flag is checked in all three, in Go:
+**Who may program (decided Dec 20, 2026).** Building is open to every player and programming is not, as in LambdaMOO, where creating objects needed only quota and writing a verb needed the programmer bit. A player may write methods only if their own object has the `Programmer` flag or the `Wizard` flag (Section 4.1). None of the building commands writes a method: `@dig`, `@create`, `@describe`, `@set`, `@rmprop`, `@pronouns`, `@chparent`, `@recycle`, and `@perms` change objects, properties, parents, and permission bits. A builder without the flag still gets behavior, by making children of fertile prototypes, such as a chest made from the generic container `#6`, which can already open, close, lock, and unlock. Apart from the wizard-only `@program/raw` and the bootstrap loader, methods are written in only two places and removed in only one, and the flag is checked in all three, in Go:
 
 - **`@program`** reads the flags on the typing player's own object before it starts the Programmer conversation (Section 11.1). Without either flag the player sees "Only programmers may do that." and nothing else happens: no conversation starts and no inference is spent.
 - **Confirming a proposal.** When a player accepts a proposal that holds a `save_method` (Section 11.3), the engine reads the same flags as it validates the proposal again at confirmation. Without either flag the invocation ends in a refusal: nothing is saved, and the player sees "Not saved: only programmers may save methods." This check is the enforcement, because a player could reach an agent other than through `@program`, and a wizard could clear the flag while a proposal is pending. The `@program` check exists so that a player who cannot save is not charged for the conversation.
@@ -1955,7 +1986,7 @@ Building is a first-class play activity, as in LambdaMOO, and Section 11.1's Pro
 
 ### 12.1 The core prototypes
 
-The bootstrap database ships wizard-owned, fertile, frozen prototypes: `#1` root object, `#3` generic room, `#4` generic exit, `#5` generic thing, `#6` generic container (open/close/lock, mechanical, well-tested), `#7` generic player, `#8` generic NPC (an `on_hear` hook answering in a personality defined by a `persona` property). Players build by parenting from these, inheriting sane behavior and overriding what they wish. Alongside them it ships `#0`, the system object, `#2`, the first wizard, the in-world agents `#9` through `#13` (Section 11), and `#14`, the first room, where new players start.
+The bootstrap database ships wizard-owned, fertile, frozen prototypes: `#1` root object, `#3` generic room, `#4` generic exit, `#5` generic thing, `#6` generic container (open/close/lock/unlock, mechanical, well-tested), `#7` generic player, `#8` generic NPC (an `on_hear` hook answering in a personality defined by a `persona` property). Players build by parenting from these, inheriting sane behavior and overriding what they wish. Alongside them it ships `#0`, the system object, `#2`, the first wizard, the in-world agents `#9` through `#13` (Section 11), and `#14`, the first room, where new players start.
 
 **The bootstrap hierarchy (decided Dec 14, 2026).** Objects `#-1` through `#14` are related by inheritance as follows, with each object's `$name` (see below) in parentheses:
 
@@ -1982,7 +2013,7 @@ The bootstrap database ships wizard-owned, fertile, frozen prototypes: `#1` root
 
 - **`#2` is a player** like any other, a child of `#7` with the `Player` and `Wizard` flags set (Section 4.1). It exists so that the bootstrap database has an owner with wizard rights; an operator connects as `#2` to create the first real wizards. **Its name and first password (decided Dec 21, 2026):** `#2` is named `Wizard`, as LambdaCore's `#2` is, and a wizard may rename it later, because `name` is writable. `nl-moo init`, which creates the bootstrap database, sets its password. Run from a terminal, it asks for the password twice without echoing it. Run any other way, it generates a random password and prints it once, as `@make-player` does when no password is given (Section 9.2). The password is stored only as its argon2id hash and never logged, and the operator changes it with `@password` after connecting as `connect Wizard <password>`. No flag or command was added for this.
 - **`#7` holds the speech commands (decided Dec 17, 2026).** `say`, `emote`, `whisper`, and `page` are mechanical methods on `#7`, the generic player, not on `#3`, the generic room, as LambdaCore's `say` and `emote` are. The `say` and `emote` rules mark their messages as speech with `kind` and `words` (Section 7.3, "Speech"), so that they fire `on_hear`; `whisper` and `page` address one player and do not. The parser searches the player first (Section 9.1, step 5), so a player can speak wherever they are, including inside a vehicle that does not descend from `#3`, and the "who hears" rule (Section 7.3) already delivers speech to whoever is directly inside the speaker's location, whatever kind of object that is. The cost is that a room cannot replace these commands by overriding them, because the player's method is found first. A room that wants to react to speech does it with an `on_hear` hook (Section 4.3), and a programmer who wants different speech overrides the method on their own player object.
-- **`#6` descends from `#5`**, because a container is a thing that can hold things, so it inherits `take`, `drop`, and `give` and adds open, close, and lock. It also overrides `accept`, which it inherits from `#1` as a refusal, to accept while it is open (Section 4.3); `#3` and `#7` override `accept` to accept everything.
+- **`#6` descends from `#5`**, because a container is a thing that can hold things, so it inherits `take`, `drop`, and `give` and adds open, close, lock, and unlock (Section 4.5, "Locking"). It also overrides `accept`, which it inherits from `#1` as a refusal, to accept while it is open (Section 4.3); `#3` and `#7` override `accept` to accept everything.
 - **`#8` descends from `#5`, not from `#7`.** An NPC is a thing that talks, not a player: it never connects, has no password or session, and does not hold the `Player` flag, which is set on each object rather than inherited. A builder who wants an NPC called "she" or "they" sets its `pronouns` (Section 4.5, Templates).
 - **The agents descend from `#5`, not from `#8`.** Their behavior comes from their own methods (Section 11.3), and inheriting `#8`'s `on_hear` hook would spend an inference on every `say` in their room unless each agent overrode it.
 - **`#14` is a place, not a prototype (decided Dec 17, 2026).** It is an ordinary room, a child of `#3`, and it is neither fertile nor frozen, so a wizard can describe and furnish it like any other room. `$player_start` names it, so new players appear there and make it their `home` (Section 9.2, "Accounts"), and `#2` starts there too. A wizard can send new players elsewhere by changing `#0.player_start`.
@@ -1998,7 +2029,7 @@ The bootstrap database ships wizard-owned, fertile, frozen prototypes: `#1` root
 
 The bootstrap database defines `$root` (`#1`), `$room` (`#3`), `$exit` (`#4`), `$thing` (`#5`), `$container` (`#6`), `$player` (`#7`), `$npc` (`#8`), `$programmer` (`#9`), `$librarian` (`#10`), `$cartographer` (`#11`), `$curator` (`#12`), `$guide` (`#13`), `$player_start` (`#14`), and `$nothing` (`#-1`).
 
-**The shipped commands are not executable (decided Dec 19, 2026).** The command methods on the prototypes, including `look`, `examine`, `take`, `drop`, `give`, `put`, `go`, the container's `open`, `close`, and `lock`, and the speech commands on `#7`, have their `x` bits clear, so players type them but other people's code cannot call them, which keeps them from becoming confused deputies (Section 4.4, "Who may call a method"). `@describe`, `@create`, `@set`, and `@pronouns` on `#7` have their `x` bits clear too, and because their contracts set `RunsAs: player`, no code can call them at all (Section 4.4, "Acting as the typing player").
+**The shipped commands are not executable (decided Dec 19, 2026).** The command methods on the prototypes, including `look`, `examine`, `take`, `drop`, `give`, `put`, `go`, the container's `open`, `close`, `lock`, and `unlock`, and the speech commands on `#7`, have their `x` bits clear, so players type them but other people's code cannot call them, which keeps them from becoming confused deputies (Section 4.4, "Who may call a method"). `@describe`, `@create`, `@set`, and `@pronouns` on `#7` have their `x` bits clear too, and because their contracts set `RunsAs: player`, no code can call them at all (Section 4.4, "Acting as the typing player").
 
 The shipped prototypes are **mechanical wherever possible**. This is not only about cost: it means the world's baseline behavior is deterministic, testable, and identical every time, with interpretation reserved for the things players actually build.
 
@@ -2325,6 +2356,8 @@ the spout...
 20. **How does typing a direction reach an exit?** *(Added and decided Dec 21, 2026.)* Stage 1 of the parser took its verb only from method names and aliases, but `north` is the name of an exit object, so a bare direction missed stage 1 and cost a stage-2 inference, contrary to Section 15.1. Raised by the same review of the implementation plan. The decision, in Section 9.1, step 2: when no method verb matches, a line that is the name or an alias of an exit in the player's location runs that exit's `go`.
 
 21. **How does a diagnostic reach an object's owner?** *(Added and decided Dec 21, 2026.)* Many sections said that an object's owner receives a diagnostic, but none said how it was delivered or what happened when the owner was not connected. Raised by the same review of the implementation plan. The decision, in Section 7.4 ("Diagnostics"): a recipient-scoped `diagnostic` event, shown at once to a connected owner and replayed at the next login, at most 10 with a count of the rest. An in-world mail system that could carry diagnostics later is recorded as Section 18.3.
+
+22. **Who may lock and unlock a container?** *(Added and decided Dec 21, 2026.)* The generic container `#6` was given `open`, `close`, and `lock`, but no `unlock`, and nothing said who may lock. Raised by the same review of the implementation plan. The decision, in Section 4.5 ("Locking"): mechanical `lock` and `unlock`, an optional `key` property, and with no key, the container's owner only.
 
 ---
 
