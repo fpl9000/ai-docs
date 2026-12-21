@@ -1651,7 +1651,7 @@ This ordering matters for a reason beyond cost: making `take lamp` cost an infer
 
 ### 9.2 Sessions and output
 
-One goroutine per connection. Authentication is `connect <player> <password>` against `players.pw_hash`, as in LambdaMOO; the world is playable over raw telnet, and an operator who cares about credentials in cleartext turns on the SSH listener ("Connections", below) or a TLS listener (Section 13.4).
+One goroutine per connection. Authentication is `connect <player> <password>` against `players.pw_hash`, as in LambdaMOO; the world is playable over raw telnet, and an operator who cares about credentials in cleartext turns on the SSH listener ("Connections", below; Section 13.4).
 
 **Accounts (decided Dec 17, 2026).** Wizards create accounts, and an operator may also let strangers create their own. Creating accounts matters more here than in LambdaMOO, because every player has a daily inference budget (Section 12.5), and the operator pays for every inference. Each account is therefore one more claim on the operator's bill, and a stranger who can make accounts freely can multiply that claim. The rules:
 
@@ -2153,7 +2153,7 @@ Centralizing inference deletes the largest threat of a distributed design — a 
 | Shared commands with wizard rights | A wizard-owned command method that every player types | `RunsAs: player`: every effect and read checked against the typing player, only for typed commands, never callable by other code (4.4) |
 | Cost exhaustion / DoS | Hook storms, deep call trees, `@program` abuse | `Programmer` flag off by default (9.3); inference budgets, hook rate limits, per-player budgets, priority queue (15.4) |
 | Griefing and social attacks | As in every MOO since 1990 | Ownership, `@report`, wizard tools, the event log as evidence |
-| Credential theft | Cleartext telnet | SSH or TLS listener (9.2, 13.4) |
+| Credential theft | Cleartext telnet | SSH listener (9.2, 13.4) |
 
 ### 13.2 Prompt injection: world content is radioactive
 
@@ -2173,7 +2173,7 @@ A world that fails safe and legibly is one amateurs can debug — a very LambdaM
 
 ### 13.4 Transport
 
-Telnet is cleartext, and `connect fran hunter2` crossing the open internet in the clear is a 1993 tradition worth breaking. The server listens on plain TCP for local and testing use, and operators are expected to expose it through the server's own SSH listener (Section 9.2) or its TLS listener. Passwords are hashed with argon2id. A custom client, if one is ever built, uses TLS by default. Section 17.2 notes the client question is open.
+Telnet is cleartext, and `connect fran hunter2` crossing the open internet in the clear is a 1993 tradition worth breaking. The server listens on plain TCP for local and testing use, and operators are expected to expose it through the server's own SSH listener (Section 9.2). There is no TLS listener (decided Dec 21, 2026): SSH already encrypts the login and everything after it, needs no certificate authority, and has a client on every operating system, while TLS would need a certificate and key, their renewal, and a telnet client that speaks TLS, which few do. An operator who wants TLS anyway can put `stunnel` or a reverse proxy in front of the telnet port, with no server code. Passwords are hashed with argon2id. A custom client, if one is ever built, uses TLS by default. Section 17.2 notes the client question is open.
 
 ---
 
@@ -2206,7 +2206,7 @@ nl-moo/
 │                         // Cartographer, Curator, Guide) -- data, not code
 ├── internal/bus/         // Event bus: per-session bounded queues, seq numbers,
 │                         // per-room and per-player ring buffers
-├── internal/session/     // TCP/TLS and SSH listeners, line protocol, parser (Sec 9),
+├── internal/session/     // TCP and SSH listeners, line protocol, parser (Sec 9),
 │   ├── parse.go          // Stage 1: the deterministic grammar
 │   ├── builtins.go       // Built-in @-commands and the wizard check (Sec 9.3)
 │   └── render.go         // Templates for mechanical and event prose
@@ -2256,7 +2256,7 @@ type Validator interface {
 
 ### 14.4 Configuration
 
-`nl-moo.toml`: listen addresses and TLS; `api_key_env`, the name of the environment variable that holds the Anthropic API key, never the key itself, so that the key cannot end up in a repository, and an unset or empty variable starts the server in `mechanical_only` mode with a note in its log; the per-care-level model map; the default quota and budgets (`default_quota`, `default_daily_budget`, `builder_daily_budget`, and `world_daily_budget`; Section 12.5); the hook rate limits (`hook_rate_per_object`, `hook_burst`, and `hook_rate_per_room`; Section 12.5); the hook depth limit (`hook_depth_limit`, default 4; Section 4.3); account creation (`open_registration`, default off; `registration_rate_limit`, default one per network address per hour; `self_registered_daily_budget`, default 0; Section 9.2); the player listeners (`telnet_listen`, default port 8888; `ssh_listen`, empty and so off by default; `ssh_host_key`, the path of the SSH host key; Section 9.2); the stage-2 parser (`parser_stage2`, on by default; Section 9.1); retention windows; and a `mechanical_only` panic switch that disables all inference and runs the world on mechanical methods and NL methods' fallback rules alone (Section 4.3) — the thing an operator reaches for when the API is down or the bill is alarming, and a world that still half-works with it flipped is a world with its layering right.
+`nl-moo.toml`: listen addresses; `api_key_env`, the name of the environment variable that holds the Anthropic API key, never the key itself, so that the key cannot end up in a repository, and an unset or empty variable starts the server in `mechanical_only` mode with a note in its log; the per-care-level model map; the default quota and budgets (`default_quota`, `default_daily_budget`, `builder_daily_budget`, and `world_daily_budget`; Section 12.5); the hook rate limits (`hook_rate_per_object`, `hook_burst`, and `hook_rate_per_room`; Section 12.5); the hook depth limit (`hook_depth_limit`, default 4; Section 4.3); account creation (`open_registration`, default off; `registration_rate_limit`, default one per network address per hour; `self_registered_daily_budget`, default 0; Section 9.2); the player listeners (`telnet_listen`, default port 8888; `ssh_listen`, empty and so off by default; `ssh_host_key`, the path of the SSH host key; Section 9.2); the stage-2 parser (`parser_stage2`, on by default; Section 9.1); retention windows; and a `mechanical_only` panic switch that disables all inference and runs the world on mechanical methods and NL methods' fallback rules alone (Section 4.3) — the thing an operator reaches for when the API is down or the bill is alarming, and a world that still half-works with it flipped is a world with its layering right.
 
 **Finding and reading the file (decided Dec 20, 2026).**
 
@@ -2439,6 +2439,8 @@ the spout...
 
 31. **How does the Programmer run a dry run, and what does `save_method` carry?** *(Added and decided Dec 21, 2026.)* Section 11.1 showed the Programmer running a dry run before "Save it?", but `@dryrun` is a built-in that no code can reach and runs only saved methods, so nothing could try a draft. And Section 11.3 listed only some of the columns a `save_method` needs, leaving out a new method's signature, aliases, bits, and budget. Raised by the Dec 21 review of the implementation plan against this design. The decision: the proposal prompt takes a third answer, `try <command>`, which runs the command against an overlay holding the whole proposal and leaves the proposal pending; and `save_method` carries every column of the `methods` row but `owner` and `version`. Section 11.3, "The `propose` effect", gives the details.
 
+32. **How is TLS configured?** *(Added and decided Dec 21, 2026.)* Sections 9.2, 13.4, and 14.4 mentioned a TLS listener, but no section named its settings, and Section 18.1 called certificate handling for a small world unsettled. Raised by the Dec 21 review of the implementation plan against this design. The decision: there is no TLS listener; the SSH listener of Section 9.2 is the encrypted way in, and an operator who wants TLS can put `stunnel` or a reverse proxy in front of the telnet port. Whether a custom client's port uses TLS stays open in Section 18.1. Section 13.4 gives the reasons.
+
 ---
 
 ## 18. Future Enhancements
@@ -2461,7 +2463,7 @@ This section collects ideas that are deliberately deferred: they are outside the
 
 **Open points.**
 
-- **Transport security.** Section 13.4 already expects operators to expose telnet through TLS or SSH, and says a custom client should use TLS by default. Whether the custom-client port should require TLS outright, offer it optionally, or leave it to a reverse proxy is unsettled, as is how certificates are configured for a small self-hosted world.
+- **Transport security.** Section 13.4 expects operators to expose telnet through SSH, with no TLS listener in the first release, and says a custom client should use TLS by default. Whether the custom-client port should require TLS outright, offer it optionally, or leave it to a reverse proxy is unsettled, as is how certificates are configured for a small self-hosted world.
 - **Authentication on the custom port.** It can reuse the telnet `connect` command, or it can use a structured login message. Either way, passwords stay argon2id-hashed, and nothing about the custom port should weaken the login rules that apply on the telnet port.
 - **Protocol versioning.** A custom client and server will evolve at different rates, so the custom protocol should carry a version number from its first message, even if only version 1 ever exists.
 - **The client itself.** This entry assumes the client is a separate program, most likely written in Go to share types with the server. Where it lives (this repository or its own) and whether it is built at all are decisions for when the enhancement is scheduled.
