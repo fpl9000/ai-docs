@@ -3,7 +3,7 @@
 **Status:** Draft for review  
 **Author:** Claude (with Fran Litterio)  
 **Date:** 2026-07-14  
-**Last updated:** 2026-12-21  
+**Last updated:** 2026-12-22  
 **Implementation language (server):** Go  
 **Client:** Line-oriented text over TCP (telnet, SSH, or a custom client)
 
@@ -2259,6 +2259,7 @@ type Validator interface {
 
 - **One writer goroutine** owns all state mutation. It receives `func(*World) (CommittedTx, error)` closures on a channel, applies them, persists via `Store.Commit`, and publishes events. A text world's write rate is trivially within one goroutine's capacity, and the bugs this prevents are worth more than the parallelism it forgoes.
 - **Readers** use `atomic.Pointer[World]` to an immutable world value refreshed after each commit. Reads never block writes or each other. The writer must **not** deep-copy the world per commit: it copies only dirty objects into a fresh map layered over the previous version (structural sharing), so commit cost tracks the size of the change, not the size of the world.
+- **The first implementation (decided Dec 22, 2026).** The first engine (implementation plan item C2, milestone M4) builds this read model with one simplification. For each commit the writer forks the published world, applies the change to the fork, commits it through `Store.Commit`, and publishes the fork through `atomic.Pointer`, so readers take a snapshot without a lock and a published world never changes. The fork shares every unchanged object with the world before it, as above, but it copies the table of object pointers, so each commit costs one pointer per object in the world as well as the changed objects. That is a few microseconds for a world of thousands of objects, which is well within a text world's write rate. Sharing the table itself (a persistent map) is left for later, and is built only if profiling shows the copy matters.
 - **Per-session goroutines** handle sockets, parsing, and output.
 - **Per-invocation goroutines** in `exec` wait on interpreter latency with `context` timeouts (default 30 s; then the method's fallback rule runs, or the nearest ancestor's, as Section 4.3 says, and only with neither does the invocation fizzle with an in-world message).
 - **The interpreter's queue** is a single priority queue draining to the provider under a concurrency limit (Section 15.4).
