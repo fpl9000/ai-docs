@@ -2530,6 +2530,20 @@ This section collects ideas that are deliberately deferred: they are outside the
 - **Which messages.** The list above is a starting point, to be trimmed when this is scheduled.
 - **Per-room or per-player text.** With the messages on `#0`, every room in the world says "I see no lamp here." the same way. LambdaMOO-style overrides would let an object give its own text: a dark cellar whose `no_match_msg` reads "You grope about, but find no lamp.", or a player who sets their own connect notice. The server would then look for the property on the player's location, or on the player, and its parents, before falling back to `#0`, much as a method or property is found by inheritance (Section 4.2). Whether to look anywhere but `#0`, and if so on which objects for which messages, is to be decided when this is scheduled; nothing in the `#0` design rules it out, because the lookup on `#0` would be the last step of the longer one.
 
+### 18.6 User documentation
+
+**What it is (added Dec 23, 2026).** Written documentation for the people who use an NL-MOO world, kept apart from this design document, which is written for the people who build the server. Two guides are proposed. A **user guide** for players would cover connecting with telnet or SSH (Section 9.2), creating a character and logging in, the everyday commands (`look`, `go`, `take`, `say`, `page`, `who` and the rest of Section 9.3), how the parser treats a line it does not recognize (Section 9.1), why some actions take a few seconds (Section 15.1), and the basics of building: `@create`, `@describe`, `@dig`, and writing a natural-language method with the help of the Programmer (Sections 11 and 12). A **wizard guide** for the people who run a world would cover installing the server or downloading a release build, `nl-moo init` and the bootstrap database (Section 12.1), the settings in `nl-moo.toml` (Section 14.4), the wizard-only built-ins (Section 9.3), managing players, quotas and budgets (Section 12.5), model and API-key setup and what inference costs (Section 15), backups, and the security advice of Section 13, such as exposing the world through SSH rather than raw telnet.
+
+**Why.** This design explains why the server works as it does, at a length and in a vocabulary that suits implementers, not players or operators. The repository's README covers only downloading, building, creating a world and connecting, and the in-game `help` built-in (Section 9.3, "Built-ins without `@`") is short reference text for one command at a time. Neither teaches a newcomer how to play or build, or tells a wizard how to run a world safely, and both of those audiences grow once the world is usable by people other than its author.
+
+**How it fits.** The guides would be Markdown files in the server's repository, most likely under `docs/`, so that they are versioned with the code they describe and a release build can point to the guide that matches it. They describe behavior and do not change it, so they add no tables, effect ops, commands or permission rules. Writing them is worth doing only once the commands they describe have stopped changing, which means after the milestones that settle the command surface, building and inference; until then, the README and `help` remain the only user-facing text.
+
+**Open points.**
+
+- **Overlap with `help`.** The compiled help text and the user guide describe the same commands, so the two can drift apart. Whether one should be generated from the other, or the guide should simply point to `help` for details, is to be settled when this is scheduled.
+- **Overlap with the Guide.** The Guide agent (#13, Section 11.2) is meant to teach newcomers inside the world. A written user guide would serve players who are not yet connected, or who prefer to read, and it could also be what the Guide draws on; how the two divide the work is open.
+- **Further guides.** A separate guide for builders, between the user guide and the wizard guide, may prove worth having if the building chapter of the user guide grows long.
+
 ---
 
 *End of document.*
