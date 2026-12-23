@@ -2544,6 +2544,21 @@ This section collects ideas that are deliberately deferred: they are outside the
 - **Overlap with the Guide.** The Guide agent (#13, Section 11.2) is meant to teach newcomers inside the world. A written user guide would serve players who are not yet connected, or who prefer to read, and it could also be what the Guide draws on; how the two divide the work is open.
 - **Further guides.** A separate guide for builders, between the user guide and the wizard guide, may prove worth having if the building chapter of the user guide grows long.
 
+### 18.7 Looking up a key in a map
+
+**What it is (added Dec 23, 2026).** A way for the expression language of Section 4.5 to read a map by a key that is computed while the rule runs, such as `id(caller)`, rather than written into the rule. Today a rule can build a map with `dict()` and store it in a property, and a path can read a key from a map, but only a key written as a `name` in the path itself (Section 4.5, "Paths"), such as `this.prices.lamp`. Nothing reads a key held in a value: no function in Section 4.5's table takes a map and a key, a path step is never an expression, and `in` requires a list on its right. A `name` also cannot start with `#`, so a map keyed by object number, such as `{"#2077": "#3104"}`, cannot be read even with a literal key. The same gap covers the two operations that go with a lookup: testing whether a map has a key, since reading an absent key is an error and `has()` tests only an object's properties, and producing a map with one key added or replaced, since `dict()` takes a fixed list of arguments and so cannot copy an existing map.
+
+**Why.** The gap came to light while checking, on Dec 23, 2026, that a wizard could build a LambdaMOO-style inn inside the world: a wizard-owned mechanical command that creates a room owned by the guest (`"owner": "caller"` on a `create`, Section 4.5), adds a door to it from a hallway by naming the placeholder `#new1` later in the same outcome (Section 7.3), and records which room belongs to which guest, so that a guest who checks in again is refused or sent to their own room. The natural record is one map on the inn from guest to room, and that is what cannot be read or updated today.
+
+**The workaround, which needs nothing new.** The inn works without a map. The wizard-owned method writes the guest's room to a property on the guest, such as `caller.inn_room`, with an ordinary `set_prop`, and the first case of the check-in rule tests `has(caller, "inn_room")`. This keeps one record per guest, on the guest. What it does not give is a list of every guest in one place, which an innkeeper object could show; that would need the map, or a list kept beside it.
+
+**How it fits.** Whatever shape is chosen must keep the properties of Section 4.5: no loops, no user-defined functions, and an evaluation whose cost is bounded by the size of the rule and of the values it touches, so that a rule can still run on the world-writer goroutine (requirement 4). Possible shapes, to be decided when this is scheduled and not decisions:
+
+- **Functions.** `get(map, key)` reads a key and errors when it is absent, in keeping with the strict paths of Section 4.5; `has_key(map, key)` tests for one; and `with_key(map, key, value)` returns a copy of the map with that key set, for a `set_prop` to store. Each costs time proportional to the size of the map, which the work limit of Section 4.5 ("Limits") would count as it counts list elements.
+- **A computed path step.** A bracketed step such as `this.guests[id(caller)]` would read the same key with less typing, but it adds a new form to the grammar and to `@show`'s printed rules, where three functions add only rows to a table.
+
+Either shape changes only the expression language. No new effect op, contract entry or selector is needed, because the map is still stored and replaced whole by `set_prop`, and a contract that allows a `set_prop` of the property already covers it.
+
 ---
 
 *End of document.*
