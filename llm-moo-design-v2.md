@@ -3,7 +3,7 @@
 **Status:** Draft for review  
 **Author:** Claude (with Fran Litterio)  
 **Date:** 2026-07-14  
-**Last updated:** 2026-12-22  
+**Last updated:** 2026-12-23  
 **Implementation language (server):** Go  
 **Client:** Line-oriented text over TCP (telnet, SSH, or a custom client)
 
@@ -2511,6 +2511,20 @@ This section collects ideas that are deliberately deferred: they are outside the
 **Why it waits.** Storing an alias is the easy part, in a table of its own (Section 5) or a property on the player. The hard part is turning one resolved line into a pattern: deciding which words name an object, which are free text, and which are fixed, and then matching that pattern ahead of the grammar without capturing lines that mean something else. Nothing else in the design depends on it, and every stage-2 parse is already echoed to the player (Section 9.1), so the first release learns how often players rephrase before building anything to remember their phrasings.
 
 **How it fits.** A stored alias would rewrite a line before stage 1, as the shorthand for `say` and `emote` does, so the method it reaches sees an ordinary stage-1 match. It must never reach a built-in or a method that sets `RunsAs: player`, for the same reason stage 2 cannot (Section 4.4).
+
+### 18.5 Banners and standard messages on `#0`
+
+**What it is (added Dec 23, 2026).** The text that the server itself writes to players, rather than text that methods write, would move out of the server's source code into string properties on the system object `#0` (Section 12.1), where a wizard can change it from inside the world. That covers the login banner of both listeners (Section 9.2, "Banners appear on both") and the standard messages: the login prompt's list of commands, "Either that player does not exist, or has a different password.", "*** Connected ***" and "*** Disconnected ***", "Connected from elsewhere.", "I don't understand that.", the miss rule's "I see no lamp here." (Section 9.1, step 6), the engine notices "Fran has connected." and "Fran has disconnected." (Section 10, item 4), "*** The server is shutting down. ***", and the refusals of the built-in commands, such as "Only wizards may do that.". LambdaCore kept much of this text in the world in the same way, for example its login object's welcome message, so that a world could have its own voice without a change to the server.
+
+**Why.** Today every one of these strings is compiled into the server (since M6 and M6b), apart from the source link of the banner, which comes from `source_url` in `nl-moo.toml` (Section 14.4). A world that wants its own welcome, or messages in its own style or language, needs a modified server, and a modified server must also offer its source to its players under the AGPL. Text that is part of a world's character belongs with the world, in the database that already holds its descriptions and `fizzle_msg`s, and is backed up and moved with it.
+
+**How it fits.** Each message would be a property of `#0` with a name ending in `_msg`, as the shipped messages of Section 4.5 are, such as `#0.welcome_msg` and `#0.no_match_msg`, and the bootstrap database would set each one to today's text. Messages that name someone or something, such as "Fran has connected.", would be rendered with the template renderer of Section 4.5, as the connect notices already are. The server would read the property each time it writes the message, so a change takes effect at once, and would fall back to its built-in text when a property is missing or not a string, so a damaged `#0` could never leave a player at a blank login prompt. Two rules of Section 12.1 would change: properties of `#0` would no longer all hold object references ("Object references only, for now"), and a property holding a string would not be a `$name`. Only wizards may write `#0` already, so no new permission rule is needed.
+
+**Open points.**
+
+- **The AGPL notice.** Section 13 of the AGPL requires a server that has been modified to offer its source to the people who use it over a network. If the whole banner were a property, a wizard could remove that offer with one command. One answer (proposal) is to keep the license notice and the `source_url` link in the server, printed after the banner property, and to make only the rest of the banner world content.
+- **Which messages.** Text that guards accounts, such as the refusals of the wizard-only built-ins (Section 9.3), may be better kept fixed, so that nothing in the world can make a refusal read like a success. The list above is a starting point to be trimmed when this is scheduled.
+- **Per-room or per-player text.** LambdaMOO-style overrides, such as a room with its own `no_match_msg`, would be a further step, and are not part of this entry.
 
 ---
 
