@@ -3,7 +3,7 @@
 **Status:** Draft for review  
 **Author:** Claude (with Fran Litterio)  
 **Date:** 2026-07-14  
-**Last updated:** 2026-12-24  
+**Last updated:** 2026-12-26  
 **Implementation language (server):** Go  
 **Client:** Line-oriented text over TCP (telnet, SSH, or a custom client)
 
@@ -2274,7 +2274,7 @@ type Validator interface {
 
 ### 14.4 Configuration
 
-`nl-moo.toml`: listen addresses; `api_key_env`, the name of the environment variable that holds the Anthropic API key, never the key itself, so that the key cannot end up in a repository, and an unset or empty variable starts the server in `mechanical_only` mode with a note in its log; the per-care-level model map; the default quota and budgets (`default_quota`, `default_daily_budget`, `builder_daily_budget`, and `world_daily_budget`; Section 12.5); the hook rate limits (`hook_rate_per_object`, `hook_burst`, and `hook_rate_per_room`; Section 12.5); the hook depth limit (`hook_depth_limit`, default 4; Section 4.3); account creation (`open_registration`, default off; `registration_rate_limit`, default one per network address per hour; `self_registered_daily_budget`, default 0; Section 9.2); the player listeners (`telnet_listen`, default port 8888; `ssh_listen`, empty and so off by default; `ssh_host_key`, the path of the SSH host key; Section 9.2); the stage-2 parser (`parser_stage2`, on by default; Section 9.1); retention windows; and a `mechanical_only` panic switch that disables all inference and runs the world on mechanical methods and NL methods' fallback rules alone (Section 4.3) — the thing an operator reaches for when the API is down or the bill is alarming, and a world that still half-works with it flipped is a world with its layering right.
+`nl-moo.toml`: listen addresses; `api_key_env`, the name of the environment variable that holds the Anthropic API key, never the key itself, so that the key cannot end up in a repository, and an unset or empty variable starts the server in `mechanical_only` mode with a note in its log; the per-care-level model map; the default quota and budgets (`default_quota`, `default_daily_budget`, `builder_daily_budget`, and `world_daily_budget`; Section 12.5); the hook rate limits (`hook_rate_per_object`, `hook_burst`, and `hook_rate_per_room`; Section 12.5); the hook depth limit (`hook_depth_limit`, default 4; Section 4.3); account creation (`open_registration`, default off; `registration_rate_limit`, default one per network address per hour; `self_registered_daily_budget`, default 0; Section 9.2); the player listeners (`telnet_listen`, default port 8888; `ssh_listen`, empty and so off by default; `ssh_host_key`, the path of the SSH host key; Section 9.2); the stage-2 parser (`parser_stage2`, on by default; Section 9.1); the provider for development testing (`inference_provider`, `"anthropic"` by default or `"manual"`, and `manual_inference_dir`; Section 14.5); retention windows; and a `mechanical_only` panic switch that disables all inference and runs the world on mechanical methods and NL methods' fallback rules alone (Section 4.3) — the thing an operator reaches for when the API is down or the bill is alarming, and a world that still half-works with it flipped is a world with its layering right.
 
 **Finding and reading the file (decided Dec 20, 2026).**
 
@@ -2283,6 +2283,25 @@ type Validator interface {
 - **Unknown keys are errors.** The server refuses to start when the file holds a key it does not know, and names the key, so a misspelling such as `hook_depth_limt` cannot silently leave an option at its default.
 
 The file sits beside the database, not in the current directory, because a Windows service starts in a system directory rather than the operator's, where a file looked up in the current directory would never be found, and because keeping the database, its configuration, and its SSH host key in one folder makes a world one folder to back up or move.
+
+### 14.5 The manual provider: testing inference without an API key
+
+**What it is (decided Dec 26, 2026).** A second provider behind the interpreter, for development only. Instead of sending a sealed prompt to a model, the server writes it to a file and waits for the answer to appear in another file. Whoever answers is meant to be a capable language model run by a test driver, such as a fresh Claude session in a cloud sandbox that has no API key, so that the code that depends on inference (the snapshot builder, the prompt, the orchestrator, the validator's parse of real prose, and the transcript tests) can be run end to end without a key or a bill. It is not for a real world.
+
+**Turning it on.** `inference_provider = "manual"` in `nl-moo.toml` (the default is `"anthropic"`), or `-inference-provider manual` on `nl-moo serve`, which overrides the file. `manual_inference_dir` names the directory for the files (default `inference`, resolved like any path in the file, Section 14.4). The API key is not read. `mechanical_only` still wins: with it on, nothing is written and nothing is waited for.
+
+**The file contract.**
+
+- **Numbering.** Each request gets the next number, written with at least four digits. Numbering starts after the highest number already in the directory, so files from an earlier run are never overwritten or mistaken for answers.
+- **The request.** `req-0001.txt` holds the prompt exactly as a model would read it: the system blocks under a `[system]` line and the user message's blocks under a `[user]` line, the same form a cassette copies for reading. It holds nothing else, not the care level, the model's name, or any hint from the server's code, so whoever answers sees only what a model would see. The server's log names each request file with its care level and model.
+- **The answer.** `resp-0001.txt` holds the raw text a model would have returned, normally the effects document of Section 7.3, which the validator parses as it parses any answer (Section 7.4, step 1). Both sides write a file under another name and then rename it, because each side reads a file as soon as it appears, and a half-written file must never be read.
+- **While waiting.** The server looks for the answer a few times a second. The player who typed the command has the beat and waits, as with a slow model; other players are unaffected, and several requests can be outstanding at once, up to `max_concurrent_inferences` (Section 15.4), each with its own number. The answer comes back with the model recorded as `manual:` followed by the configured model's ID, and with no token counts, so the `executions` row shows that no model answered. If the invocation is abandoned, say because the server is shutting down, the request file stays and a later answer is ignored.
+
+**No timeout.** The 30-second inference timeout of Section 14.3 is off in manual mode. An answer written by a test driver takes minutes, and a timeout would run the method's fallback rule instead of testing the inference.
+
+**Saving answers as cassettes.** The implementation plan's test strategy replays recorded answers from cassettes, filed under the SHA-256 of each prompt and its care level, so ordinary CI runs offline. Recording normally needs an API key. With the manual provider, recording sends each prompt that a cassette lacks to the request directory instead and files the answer under the same hash, so CI replays it at no cost like any other. The `manual:` model in each such entry marks it as answered by hand.
+
+**The honest-test rule.** An answer proves something only if its writer could not have known what the code expects. So each request is answered by a fresh model session that sees the request file and nothing else: not the server's code, the design, the test's expected output, or earlier answers. Even done this way, a pass shows that the prompt is clear to a capable model, not that the configured `routine` or `normal` model copes with it, so cassettes made this way should be re-recorded from the real models when a key is at hand.
 
 ---
 
