@@ -3,7 +3,7 @@
 **Status:** Draft for review  
 **Author:** Claude (with Fran Litterio)  
 **Date:** 2026-07-14  
-**Last updated:** 2026-12-26  
+**Last updated:** 2026-12-28  
 **Implementation language (server):** Go  
 **Client:** Line-oriented text over TCP (telnet, SSH, or a custom client)
 
@@ -496,7 +496,7 @@ Whether a method is a command or a helper is therefore said by three separate th
 
 **When the player lacks the right.** Under `RunsAs`, a failed permission check in Section 7.4, step 3, means the player may not do what they asked, not that the method is broken. So it makes the execution a refusal, as `accept`'s refusal does: nothing commits, the player sees a message that names what they may not change, such as "You may not change the description of the brass lamp." or "You have no quota left.", and the owner receives no diagnostic. Every other failure, of parsing, of the contract, of an invariant, or of a call, is still a rejection with a fizzle and a diagnostic (Section 7.4).
 
-The shipped examples are `@describe`, `@create`, `@set`, and `@pronouns`, mechanical methods on `#7` (Section 9.3, "The four command methods"). The `executions` log needs no new column for any of this: `RunsAs` is part of the pinned method version's contract, and the typing player is in the row's `inputs` (Section 5).
+The shipped examples are `@describe`, `@create`, `@set`, `@pronouns`, and `@move`, mechanical methods on `#7` (Section 9.3, "The command methods on `#7`"). The `executions` log needs no new column for any of this: `RunsAs` is part of the pinned method version's contract, and the typing player is in the row's `inputs` (Section 5).
 
 ### 4.5 Mechanical rules
 
@@ -1079,6 +1079,7 @@ CREATE TABLE players (
   obj        INTEGER PRIMARY KEY,          -- FK to objects.id
   pw_hash    TEXT    NOT NULL,             -- password auth over the socket
   quota      INTEGER NOT NULL DEFAULT 20,  -- most objects the player may own
+  newted     INTEGER NOT NULL DEFAULT 0,   -- 1 while @newt bars logins (Section 9.3)
   last_seen  TEXT
 );
 
@@ -1678,7 +1679,7 @@ One goroutine per connection. Authentication is `connect <player> <password>` ag
 - **Budget for strangers.** A player created through open registration starts with the daily inference budget `self_registered_daily_budget`, which defaults to 0. With no budget, every NL method that player invokes runs its fallback rule or refuses (Section 12.5), so a stranger can explore the mechanical world without spending the operator's money until a wizard raises the budget with `@budget`. A player created by `@make-player` starts with the ordinary default.
 - **Names.** A player's name is one word of letters, digits, `-`, and `_`, from 2 to 20 characters long, not starting with a digit, and not `me` or `here`, which the parser treats as words of its own. It must differ, ignoring case, from every other player's name and aliases, because `connect`, `page`, and `whisper` find players by name. These rules apply to each of a player's aliases too, and to every change of a player's name or aliases, a wizard's included, which only a wizard may make (decided Dec 24, 2026; Section 4.4, "Players' names").
 - **Passwords.** `@password <old> <new>` changes one's own password, and the wizard command `@newpassword <player> <new>` resets another player's. Passwords are hashed with argon2id (Section 13.4), and neither a password nor its hash is ever written to the `events` log, the `executions` log, or a snapshot.
-- **Left for later.** Guest characters, email verification, and what happens to a player's `players` row when the player object is recycled are not yet designed.
+- **Left for later.** Guest characters, email verification, and what happens to a player's `players` row when the player object is recycled are not yet designed (Section 18.11). A wizard who needs to stop a player from connecting uses `@newt` (Section 9.3, "Barring a player").
 
 Output is line-oriented text with optional ANSI color, negotiated by an `@option colour=on` preference rather than terminal sniffing. `@option` is a built-in command (Section 9.3), because session settings are not world state and no effect can change them; it was part of `@set` until `@set` became a method (decided Dec 19, 2026). Text is wrapped to a per-session width (`@option width=`), because a paragraph of genie narration wrapped at 80 columns by a server that assumed 132 is a bad first impression. The session layer is the only code that knows about terminals — everything inward deals in structured events.
 
@@ -1701,7 +1702,7 @@ Output is line-oriented text with optional ANSI color, negotiated by an `@option
 
 Perception and action commands are the classics — `look`, `examine`, `inventory`, `who`, `take`, `drop`, `give`, `put`, `open`, `go`/`north`, `say`, `emote`, `whisper`, `page`. Most are mechanical methods on the shipped prototypes (Section 4.3; Section 12.1 puts `say` and `emote` on the generic player `#7`), not special server commands, so a builder can override `open` on their own puzzle box and the parser needs no changes at all. This is LambdaMOO's uniformity, preserved. The exceptions are `who`, `page`, and `whisper`, which are built-ins, like `quit` and `help` (below, "Built-ins without `@`").
 
-**Built-in commands and methods (decided Dec 19, 2026; revised twice the same day).** The `@`-commands are administrative and builder-facing. Some of the ones the server ships are **built-in commands**: Go code in the server, not methods on objects. Four, `@describe`, `@create`, `@set`, and `@pronouns`, are mechanical methods on `#7` that act as the player who types them (Section 4.4, "Acting as the typing player"). Commands about how an object behaves, such as `take` and `open`, stay methods, as the paragraph above says.
+**Built-in commands and methods (decided Dec 19, 2026; revised twice the same day).** The `@`-commands are administrative and builder-facing. Some of the ones the server ships are **built-in commands**: Go code in the server, not methods on objects. Five, `@describe`, `@create`, `@set`, `@pronouns`, and `@move`, are mechanical methods on `#7` that act as the player who types them (Section 4.4, "Acting as the typing player"). Commands about how an object behaves, such as `take` and `open`, stay methods, as the paragraph above says.
 
 The first version of this decision made every shipped `@`-command a built-in. One reason was authority: a method acts with its owner's authority (Section 4.4), and the shipped prototypes are owned by `#2`, a wizard, so a builder command written as a method on `#7` would have acted with wizard rights for every player who typed it. `RunsAs: player` removed that reason. Another was that a rule could not use its arguments as a property name or a new object's name, or take a string apart; computed names, property wildcards, and string functions (Section 4.5, "Computed names" and "Functions") removed that one. The reasons that remain make a shipped `@`-command a built-in when any of them applies:
 
@@ -1709,7 +1710,7 @@ The first version of this decision made every shipped `@`-command a built-in. On
 - **It guards accounts, permissions, or budgets.** These commands must not be overridable, and their lines must never reach a method, which a built-in guarantees because built-ins are matched first (Section 9.1). A room with a method named `@password` cannot read a password typed there.
 - **Its name is shared.** `@quota` alone is open to every player, and `@quota` naming a player is wizard-only, and one name cannot be both a built-in and a method.
 
-The four methods meet none of these. Each one's work is a `set_prop` or a `create` and a `move`, its objects come from the parser or from `match()`, and it guards nothing but properties the player may already change. As methods, a programmer can override them on their own player object, as they can `look` on anything they own, and a wizard can change them in the world without a new release of the server. Their `x` bits are clear, and no code can call them, because only another method acting as the typing player may call a method that sets `RunsAs: player`. When a player lacks the right to do what they asked, each gives a refusal such as "You may not change the description of the brass lamp." rather than a fizzle (Section 4.4).
+The five methods meet none of these. Each one's work is a `set_prop`, a `move`, or a `create` and a `move`, its objects come from the parser or from `match()`, and it guards nothing but properties the player may already change. As methods, a programmer can override them on their own player object, as they can `look` on anything they own, and a wizard can change them in the world without a new release of the server. Their `x` bits are clear, and no code can call them, because only another method acting as the typing player may call a method that sets `RunsAs: player`. When a player lacks the right to do what they asked, each gives a refusal such as "You may not change the description of the brass lamp." rather than a fizzle (Section 4.4).
 
 A built-in has no contract and produces no effects document, so the validator of Section 7.4 does not see it; that section's "one enforcement path" is about methods. A built-in checks the typing player against Section 4.4 directly, with the same code in `perms.go` (Section 14.1) that every other permission check uses. It runs on the writer goroutine (Section 6), in the same step that matches the object names in its arguments, and commits like any other transaction, so its changes are stamped, persisted, and recorded in the `events` log like a method's. No code can reach a built-in: a `call` names a method, stage 2 of the parser resolves a line only to a method (Section 9.1), and a `propose` holds only effects and `save_method` (Section 11.3). A built-in runs only when a connected player types its name as the first word of a line.
 
@@ -1717,7 +1718,8 @@ The shipped `@`-commands, and who may use them:
 
 | Command | Who may use it | What it is for |
 | --- | --- | --- |
-| `@describe`, `@create`, `@set`, `@pronouns` (methods on `#7`) | Every player, on whatever Section 4.4 lets them change | Building (Section 12.2), and setting the player's pronouns |
+| `@describe`, `@create`, `@set`, `@pronouns`, `@move` (methods on `#7`) | Every player, on whatever Section 4.4 lets them change | Building (Section 12.2), setting the player's pronouns, and moving things (below, "Moving things") |
+| `@audit` | Every player | Listing the objects a player owns (below, "Listing what a player owns") |
 | `@dig`, `@chparent`, `@recycle`, `@perms` | Every player, on whatever Section 4.4 lets them change | Building (Section 12.2); for `@chparent`, below, "Changing a parent" |
 | `page`, `whisper`, `who`, `quit`, `help` | Every player | Paging a player anywhere, whispering to a player in the room, listing who is connected, leaving, and reading help (below, "Built-ins without `@`") |
 | `@option` | Every player | The player's own session settings, `@option width=` and `@option colour=` (Section 9.2) |
@@ -1729,6 +1731,7 @@ The shipped `@`-commands, and who may use them:
 | `@quota` with no arguments | Every player | Showing the player's own quota (Section 12.5) |
 | `@password` | Every player | Changing one's own password (Section 9.2) |
 | `@make-player`, `@wizard`, `@unwizard`, `@programmer`, `@unprogrammer`, `@newpassword` | Wizards only | Accounts (Section 9.2) |
+| `@newt`, `@unnewt` | Wizards only | Barring a player from connecting, and lifting the bar (below, "Barring a player") |
 | `@chown`, `@freeze`, `@unfreeze` | Wizards only | Ownership and the `frozen` flag (Sections 4.1 and 4.4) |
 | `@quota` naming a player, `@budget`, `@usage` | Wizards only | Quotas, budgets, and cost reports (Section 12.5) |
 | `@program/raw` | Wizards only | Installing a method's body, contract, and reads directly (Section 4.5) |
@@ -1762,7 +1765,7 @@ At the login prompt, before a player has connected, only `connect`, `create` whe
 
 **How wizard-only commands are enforced.** Each wizard-only built-in begins by reading the `Wizard` flag on the typing player's own object, which is the only record of wizardhood (Section 4.1). It reads the flag on the writer goroutine when the command runs, so a player whose flag was cleared a moment earlier is refused. If the flag is clear, the player sees "Only wizards may do that." and nothing else happens: nothing changes, and no inference is spent. The check is in the built-in's Go code, not on any object, so no builder can override it, extend it, or reach around it, and because no code can run a built-in, the only way to use one is to be a wizard and type it. Beyond that check, a wizard-only built-in follows the same rules as the others; a wizard already passes every check of Section 4.4.
 
-**Who may program (decided Dec 20, 2026).** Building is open to every player and programming is not, as in LambdaMOO, where creating objects needed only quota and writing a verb needed the programmer bit. A player may write methods only if their own object has the `Programmer` flag or the `Wizard` flag (Section 4.1). None of the building commands writes a method: `@dig`, `@create`, `@describe`, `@set`, `@rmprop`, `@pronouns`, `@chparent`, `@recycle`, and `@perms` change objects, properties, parents, and permission bits. A builder without the flag still gets behavior, by making children of fertile prototypes, such as a chest made from the generic container `#6`, which can already open, close, lock, and unlock. Apart from the wizard-only `@program/raw` and the bootstrap loader, methods are written in only two places and removed in only one, and the flag is checked in all three, in Go:
+**Who may program (decided Dec 20, 2026).** Building is open to every player and programming is not, as in LambdaMOO, where creating objects needed only quota and writing a verb needed the programmer bit. A player may write methods only if their own object has the `Programmer` flag or the `Wizard` flag (Section 4.1). None of the building commands writes a method: `@dig`, `@create`, `@describe`, `@set`, `@rmprop`, `@pronouns`, `@move`, `@chparent`, `@recycle`, and `@perms` change objects, properties, locations, parents, and permission bits. A builder without the flag still gets behavior, by making children of fertile prototypes, such as a chest made from the generic container `#6`, which can already open, close, lock, and unlock. Apart from the wizard-only `@program/raw` and the bootstrap loader, methods are written in only two places and removed in only one, and the flag is checked in all three, in Go:
 
 - **`@program`** reads the flags on the typing player's own object before it starts the Programmer conversation (Section 11.1). Without either flag the player sees "Only programmers may do that." and nothing else happens: no conversation starts and no inference is spent.
 - **Confirming a proposal.** When a player accepts a proposal that holds a `save_method` (Section 11.3), the engine reads the same flags as it validates the proposal again at confirmation. Without either flag the invocation ends in a refusal: nothing is saved, and the player sees "Not saved: only programmers may save methods." This check is the enforcement, because a player could reach an agent other than through `@program`, and a wizard could clear the flag while a proposal is pending. The `@program` check exists so that a player who cannot save is not charged for the conversation.
@@ -1811,9 +1814,9 @@ The flag is off for every new player, including those created through open regis
 - **What changes.** Let the common ancestor be the nearest object on the old parent's chain, counting the old parent itself, that is also on the new parent's chain, counting the new parent itself, or `#-1` when there is none; when the new parent is an ancestor of the old one, the common ancestor is the new parent. Properties defined on the old parent and its ancestors below the common ancestor are no longer inherited, so every own value of the object and its descendants for them is deleted, as `@rmprop` deletes own values, because an own value left with nothing above it would become a definition nobody made (Section 4.2). Properties defined on the new parent and its ancestors below the common ancestor are inherited from now on, with no own values: the object and its descendants read the new parent's values until something writes their own, because the `c` bit copies a value only when an object is created (Section 4.2). Properties defined at or above the common ancestor, and properties defined on the object and its descendants, keep their definitions and own values unchanged.
 - **What it records.** It runs on the writer goroutine and commits in one transaction, like every built-in. It changes the object's `parent` column, deletes the own-value rows that the previous rule removes (Section 5), and bumps the stamp of the object's `parent` field (Section 6) and the stamp of every property that the object or a descendant lost or gained, so an execution in flight that read any of them is stale and goes down the re-check path. It prints "The brass lamp (#2077) is now a child of the generic light (#2100).", adding "Removed the own values of fuel and wick." when the object or a descendant held its own values for properties it no longer inherits, because those values are gone and there is no undo.
 
-**Builders' own `@`-commands.** A builder may add `@`-commands of their own as ordinary methods. A method's name or alias may start with `@`, and the parser treats it like any other name, so a builder can give their own player object an `@tidy` method. Such a method runs with its owner's authority and under its contract, like any method; only a wizard's method may act as the typing player (Section 4.4, "Acting as the typing player"). `@program` rejects a method whose name or alias is the name of a built-in, because the parser would never send it a typed line (Section 9.1); if a later version of the server adds a built-in whose name an existing method already uses, the built-in wins. A programmer may override `@describe`, `@create`, `@set`, or `@pronouns` on their own player object, where the parser looks first (Section 9.1, step 5); one defined on a room or a thing is never reached while the player's own is found first. Moving another shipped command into a method would need effects for the engine operations listed above; the authority it would act with is no longer an obstacle.
+**Builders' own `@`-commands.** A builder may add `@`-commands of their own as ordinary methods. A method's name or alias may start with `@`, and the parser treats it like any other name, so a builder can give their own player object an `@tidy` method. Such a method runs with its owner's authority and under its contract, like any method; only a wizard's method may act as the typing player (Section 4.4, "Acting as the typing player"). `@program` rejects a method whose name or alias is the name of a built-in, because the parser would never send it a typed line (Section 9.1); if a later version of the server adds a built-in whose name an existing method already uses, the built-in wins. A programmer may override `@describe`, `@create`, `@set`, `@pronouns`, or `@move` on their own player object, where the parser looks first (Section 9.1, step 5); one defined on a room or a thing is never reached while the player's own is found first. Moving another shipped command into a method would need effects for the engine operations listed above; the authority it would act with is no longer an obstacle.
 
-**The four command methods (decided Dec 19, 2026).** Each is a mechanical method on `#7`, owned by `#2`, with `RunsAs: player` and the signature `any any any`, so that a line with the wrong preposition reaches it and gets a usage message instead of falling through to stage 2. Their contracts use the wildcards that only wizard-owned contracts may use (Section 7.8), and every effect is checked against the player who typed the command (Section 4.4).
+**The command methods on `#7` (decided Dec 19, 2026; `@move` added Dec 28, 2026).** Each is a mechanical method on `#7`, owned by `#2`, with `RunsAs: player` and the signature `any any any`, so that a line with the wrong preposition reaches it and gets a usage message instead of falling through to stage 2. Their contracts use the wildcards that only wizard-owned contracts may use (Section 7.8), and every effect is checked against the player who typed the command (Section 4.4).
 
 `@describe <object> as <text>` sets the object's `description` to the text, as typed. The object may be anything the parser matches: something in reach by name, `me`, `here`, or an object number or `$name` anywhere in the world (Section 9.1, step 4). Its contract and rule:
 
@@ -1934,12 +1937,111 @@ Cases are tried in order, so the `is_json` case is reached only when the line ha
 
 Other text properties, such as `proper` and `article`, are set with `@set`.
 
+**Moving things: `@move` (decided Dec 28, 2026).** `@move <object> to <place>` moves an object into another object, as LambdaCore's `@move` and `@teleport` did. Before it, nothing moved a thing except the shipped `take`, `drop`, `give`, `put`, and `remove` and walking through an exit, so a wizard could not rescue a player stuck in a room with no exit, and an owner could not get back something that another player's `@recycle` had moved to `#-1` ("Recycling an object", below), although the recycle prints its number so that the owner can find it. It is the fifth command method on `#7`: its work is one `move`, which an effect expresses, and it guards nothing but the player's own rights, so none of the reasons for a built-in applies. Its contract and rule:
+
+```json
+{
+  "runs_as":  "player",
+  "moves":    [ { "object": "dobj", "to": ["iobj"] } ],
+  "messages": [ "caller", "dobj", "dobj.location", "iobj" ]
+}
+```
+
+```json
+{
+  "v": 1,
+  "cases": [
+    { "when": "prep != 'to'",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "Usage: @move <object> to <place>" } ] },
+    { "when": "!valid(dobj)",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "I see no {args.dobjstr} here." } ] },
+    { "when": "!valid(iobj)",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "I see no {args.to} here." } ] },
+    { "when": "dobj.location == iobj",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "{the(dobj)} {conj(dobj, 'are')} already there." } ] },
+    { "when": "inside(iobj, dobj)",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "{the(dobj)} cannot go inside itself." } ] },
+    { "when": "has_flag(dobj, 'room') && !has_flag(caller, 'wizard')",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "Only wizards may move rooms." } ] },
+    { "when": "has_flag(dobj, 'player') && !has_flag(iobj, 'room') && !has_flag(iobj, 'vehicle') && !has_flag(caller, 'wizard')",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "A player can only be moved into a room." } ] },
+    { "when": "has_flag(dobj, 'exit') && iobj.owner != caller && !has_flag(caller, 'wizard')",
+      "result": "refuse",
+      "messages": [ { "scope": "caller", "text": "You may move an exit only into a room you own." } ] },
+    { "when": "dobj == caller",
+      "result": "ok",
+      "effects":  [ { "op": "move", "obj": "caller", "to": "iobj" } ],
+      "messages": [ { "scope": "dobj.location", "text": "{caller} disappears.", "exclude": ["caller"] },
+                    { "scope": "iobj", "text": "{caller} appears." } ] },
+    { "when": "has_flag(dobj, 'player')",
+      "result": "ok",
+      "effects":  [ { "op": "move", "obj": "dobj", "to": "iobj" } ],
+      "messages": [ { "scope": "dobj", "text": "{caller} moves you to {the(iobj)}." },
+                    { "scope": "dobj.location", "text": "{dobj} disappears.", "exclude": ["dobj"] },
+                    { "scope": "iobj", "text": "{dobj} appears." },
+                    { "scope": "caller", "text": "You move {dobj} to {the(iobj)}." } ] }
+  ],
+  "else": {
+    "result": "ok",
+    "effects":  [ { "op": "move", "obj": "dobj", "to": "iobj" } ],
+    "messages": [ { "scope": "dobj.location", "text": "{the(dobj)} {conj(dobj, 'disappear')}." },
+                  { "scope": "iobj", "text": "{the(dobj)} {conj(dobj, 'appear')}." },
+                  { "scope": "caller", "text": "You move {the(dobj)} to {the(iobj)}." } ]
+  }
+}
+```
+
+The rules this gives, and why:
+
+- **Which objects.** Both phrases are matched like any object phrase of a command that acts as the typing player (Section 9.1, step 4), so `me`, `here`, a name in reach, an object number, and a `$name` all work: `@move me to #22`, `@move #2079 to me`, `@move lamp to $player_start`. `#-1` is not a valid object, so nothing can be moved to nowhere this way; `@recycle` does that.
+- **Who may move what.** The move is checked against the typing player (Section 4.4, "Acting as the typing player"), so a player may move what they own, which includes themselves, and a wizard may move anything, another player included. Anyone else gets the refusal "You may not move the brass lamp." An object held by another player can be moved by its owner, as LambdaCore allowed, because ownership, not possession, is what Section 4.4 checks.
+- **The destination decides.** A move by a player who is not a wizard asks the destination's `accept` method (Section 4.3), so `@move me to` a room that refuses visitors is refused with that room's message, and a thing cannot be moved into a plain thing, whose `accept` refuses everything. A wizard's move skips `accept`, as a wizard's `move()` did in LambdaMOO, which is what lets a wizard rescue a player from anywhere.
+- **Rooms, exits, and players.** A player may move themselves only into a room or a vehicle, because the generic player `#7` accepts everything (Section 4.3) and a player inside another player or a box would be stuck. Only a wizard may move a room, because rooms normally sit in `#-1` and a room inside something else is a deliberate act, such as building a vehicle. An exit may be moved only into a room its mover owns, the rule that `@dig` applies to the rooms that receive exits, so a builder cannot plant an exit in someone else's room.
+- **What players see.** The old and new locations read "The brass lamp disappears." and "The brass lamp appears.", or the player's name for a player, after LambdaCore's teleport messages. A player moved by a wizard reads "Ada moves you to the Kitchen." Because the typing player is left somewhere new when they move themselves, the session then runs `look` for them (Section 4.5, "The walker sees the new room"). Like every move, it fires `on_exit` and `on_enter` (Section 4.3).
+- **Quota.** Nothing changes, because the object keeps its owner.
+
 **Reading what others built: `@show` (decided Dec 21, 2026).** `@show` prints what someone has built, so that others can read it and learn from it. LambdaMOO's culture leaned heavily on reading other people's verbs to learn, and prose bodies are *more* readable than MOOcode was. This is not a minor feature; it is how a building culture bootstraps. It is a built-in that writes nothing, so it needs no flag ("Who may program", above), and it has two forms:
 
 - **`@show <object>.<name>`** shows whatever exists under that name on the object, found through the parent chain as a read or a call would find it. A method shows its body or rule, its `Reads`, its contract, its owner, its permission bits, its aliases, its signature, and the object it is defined on; when its `r` bit is clear, the body, rule, and `Reads` are shown only to the method's owner and to wizards (Section 4.4, "Who may read a method"). A property shows its value, its owner, its permission bits, its schema, and the object it is defined on, and only if the typing player may read it: the `r` bit is set, the player owns the property, or the player is a wizard (Section 4.4); otherwise the player reads "You may not read lit on the brass lamp." Built-in properties (Section 4.2) are shown the same way, so `@show me.quota` shows the player's quota. Properties and methods are separate namespaces (Section 4.2, "Keeping one definition per name"), so when the object has both a property and a method of the name, `@show` shows both, the property first, each under a heading such as "Property lit, defined on the generic light (#2100):" and "Method lit, defined on the brass lamp (#2077):". When it has neither, the player reads "The brass lamp has no property or method named lit."
 - **`@show <object>`** shows the object itself: its name and number, parent, owner, location, flags, and the names of the properties and methods defined on it, not those it inherits, as LambdaCore's `@show` did. Values are not shown in this form, because a long list of them would bury the names; `@show <object>.<name>` shows one.
 
 The object is matched as `@chparent` matches its object. LambdaCore used two separators, `obj.prop` for a property and `obj:verb` for a verb, which avoids showing both. That was considered and rejected, because it would change the argument of `@program`, `@rmmethod`, and `@dryrun` as well, and a name that is both a property and a method is rare enough that showing both costs little.
+
+**Listing what a player owns: `@audit` (decided Dec 28, 2026).** `@audit` lists the objects the typing player owns, and `@audit <player>` lists another player's, as LambdaCore's `@audit` did. Quota is how a wizard limits building (Section 12.5), and a player whose quota is lowered below what they own must recycle something before they create anything else, so they need to see what they own; objects that another player's `@recycle` moved to `#-1` are otherwise found only by number. It is a built-in, because no expression can list the objects that satisfy a condition: rules have no quantifiers over sets (Section 4.5, requirement 4). The rules:
+
+- **Who may use it.** Every player, about any player, because an object's owner is no secret: `@show` prints it. The player is found as `page` finds one, or by object number. It needs no flag, because it writes nothing.
+- **What it prints.** One line for each object the player owns, not counting the player object itself, in order of object number: the number, the name, and where the object is, such as "#2077  brass lamp  in Fran (#20)", "#2079  wick  nowhere", or, for an exit, "#2081  north  from the first room (#14) to the Kitchen (#22)". A last line gives the count and the quota, "Fran owns 3 objects; quota 20.", the same count that `@quota` reports. A player who owns nothing reads "Fran owns nothing."
+- **How it reads.** It reads the world as of the latest commit, like `@show`, and records nothing. Finding a player's objects is one pass over the objects in memory, because the owner is stored on each object and, as Section 12.5 says, no list of a player's objects is kept that could drift from the truth.
+
+**Barring a player: `@newt` and `@unnewt` (decided Dec 28, 2026).** `@newt <player>` stops a player from connecting and disconnects them if they are connected, and `@unnewt <player>` lets them connect again, as LambdaCore's `@newt` did. Until it, a wizard could keep a troublemaker out only by resetting their password with `@newpassword`, which leaves a session already connected running, and nothing could disconnect anyone. Both are wizard-only built-ins, because they guard accounts. The rules:
+
+- **Who may use them.** Wizards only, checked as for every wizard-only built-in (above, "How wizard-only commands are enforced"). The player is found as `page` finds one, or by object number. A wizard cannot newt themselves, which keeps a world from being left with no wizard who can connect; the refusal reads "You cannot newt yourself."
+- **Where the bar is kept.** In the `newted` column of the player's `players` row (Section 5), beside the password hash, not as a flag on the player object, because it is about the account, not the world: no method, rule, or snapshot can read or change it, as none can read the password.
+- **What `@newt` does.** It sets the column. If the player is connected, their session reads "You have been barred from connecting." and is closed, and the disconnect then proceeds as for `quit`, with the usual notice to the room and the trip home (Section 9.2). It prints "Newted Bob (#22)." to the wizard, adding "Bob was disconnected." when that happened.
+- **What a barred player sees.** `connect` and an SSH login check the password first, and only when it is right refuse with "That character is barred from connecting.", so a stranger cannot learn from the message which names are barred. The SSH login is refused before a session starts.
+- **What `@unnewt` does.** It clears the column and prints "Bob may connect again." There is no time limit; LambdaCore's `@temp-newt` is left for later (Section 18.11).
+- **What it does not touch.** The player object, its flags, objects, quota, budget, and password are unchanged, and executions already in flight for the player finish, as they do on any disconnect. Recycling players stays undesigned (Section 9.2, "Accounts").
+- **What it records.** It runs on the writer goroutine and commits in one transaction, like every built-in, and appends a `login_barred` event naming the player, the new value, and the wizard, with neither a `room` nor a `recipient` (Section 10, "Event scope"), as `@wizard` records `flag_set`, so only wizards' world-wide subscriptions see it.
+- **No `@boot`.** LambdaCore 1.8 had none: it disconnected players through `@newt` and `@toad`. `@newt` followed by `@unnewt` disconnects a player without keeping them out.
+
+**LambdaCore commands left out on purpose (decided Dec 28, 2026).** A comparison of NL-MOO's commands with LambdaCore's (Dec 28, 2026) found these with no NL-MOO equivalent, and they are left out because NL-MOO has nothing for them to work on. The ones that are only deferred are in Section 18.11.
+
+- **MOO code and tasks:** `eval` and `;`, `@setenv`, `@edit` and LambdaCore's verb editor, `@forked`, `@kill`, and `@killquiet`. There is no MOO code to evaluate or edit, methods are written in the Programmer conversation (Section 11.1), and there are no tasks: every execution is bounded by fixed step and inference limits and by budgets (Sections 8.5 and 12.5).
+- **The list of owned objects:** `@sort-owned`, `@add-owned`, and `@verify-owned`. NL-MOO counts a player's objects from the objects themselves (Section 12.5), so there is no stored list to repair.
+- **Reused object numbers:** `@recreate` and LambdaCore's recycling center. Object numbers are never reused (above, "Recycling an object").
+- **Byte quotas:** `@measure`. NL-MOO's quota counts objects.
+- **Exits held in lists:** `@add-exit`, `@add-entrance`, `@remove-exit`, and `@remove-entrance`. An exit is an object inside its room; `@dig` places it and `@recycle` removes it.
+- **Checks the command itself makes:** `@check-chparent` and `@check-property`. `@chparent` and `@set` refuse a clash and change nothing.
+- **The operator's business:** `@memory`, `@dbsize`, and `@dump-database`. Server memory and database size are the operator's to watch, and SQLite commits every transaction, with nightly backups (Section 5).
+- **Options with nothing to set:** `@build-options` and `@prog-options`.
+- **LambdaCore's spelling checker:** `@spell` and its relatives.
 
 ---
 
@@ -2107,7 +2209,7 @@ The bootstrap database ships wizard-owned, fertile, frozen prototypes: `#1` root
 
 The bootstrap database defines `$root` (`#1`), `$room` (`#3`), `$exit` (`#4`), `$thing` (`#5`), `$container` (`#6`), `$player` (`#7`), `$npc` (`#8`), `$programmer` (`#9`), `$librarian` (`#10`), `$cartographer` (`#11`), `$curator` (`#12`), `$guide` (`#13`), `$player_start` (`#14`), and `$nothing` (`#-1`).
 
-**The shipped commands are not executable (decided Dec 19, 2026).** The command methods on the prototypes, including `look`, `examine`, `take`, `drop`, `give`, `put`, `go`, the container's `open`, `close`, `lock`, `unlock`, and `remove`, and the speech commands on `#7`, have their `x` bits clear, so players type them but other people's code cannot call them, which keeps them from becoming confused deputies (Section 4.4, "Who may call a method"). `@describe`, `@create`, `@set`, and `@pronouns` on `#7` have their `x` bits clear too, and because their contracts set `RunsAs: player`, no code can call them at all (Section 4.4, "Acting as the typing player").
+**The shipped commands are not executable (decided Dec 19, 2026).** The command methods on the prototypes, including `look`, `examine`, `take`, `drop`, `give`, `put`, `go`, the container's `open`, `close`, `lock`, `unlock`, and `remove`, and the speech commands on `#7`, have their `x` bits clear, so players type them but other people's code cannot call them, which keeps them from becoming confused deputies (Section 4.4, "Who may call a method"). `@describe`, `@create`, `@set`, `@pronouns`, and `@move` on `#7` have their `x` bits clear too, and because their contracts set `RunsAs: player`, no code can call them at all (Section 4.4, "Acting as the typing player").
 
 The shipped prototypes are **mechanical wherever possible**. This is not only about cost: it means the world's baseline behavior is deterministic, testable, and identical every time, with interpretation reserved for the things players actually build.
 
@@ -2651,6 +2753,19 @@ Either way, a few things follow from the rest of the design:
 - **Which first.** Hot-spot review and play cost the least and can start at any time; walkthroughs and design-only tests each need a thread's work per package.
 - **Keeping design-only tests apart.** How to give a thread the design without the code, and how to keep the two sets of tests distinguishable afterward, such as in files of their own or by a naming convention, is to be settled when this is scheduled.
 - **Stale walkthroughs.** Whether a walkthrough is rewritten when its package changes, or kept as the record of one milestone, is open.
+
+### 18.11 Commands from LambdaCore left for later
+
+**What it is (added Dec 28, 2026).** The commands that a comparison of NL-MOO's command set with LambdaCore's (Dec 28, 2026) found missing and judged useful but not needed to run a world, grouped by what they are for. Section 9.3 lists the ones left out on purpose, and `@move`, `@audit`, `@newt`, and `@unnewt` came out of the same comparison.
+
+- **Social safety.** `@gag`, `@ungag`, and `@listgag` hide a player's or an object's output from the player who gags it. `@refuse` and its relatives refuse pages, whispers, or moves from a player. `@sweep` lists what could be listening, which in NL-MOO means objects in the room with an `on_hear` hook (Section 4.3). `@check` and `@paranoid` say which object really produced a message, which the `events` log could answer. `@eject` lets a room's owner send an unwanted thing or player out, because `accept` can refuse an arrival but cannot expel. `@report` (Section 9.3) and LambdaCore's `@gripe`, `@bug`, and `@typo` belong with mail (Section 18.3).
+- **Finding things and people.** `home`, which takes a player home without disconnecting; `@sethome` and a room's list of residents, once nl-moo issue 86 settles how `home` is protected; `whereis` and `@at`, which say where players are; `@join`, which goes to a player, and a personal list of rooms to go to, both through `@move`'s rules; `@kids`, `@contents`, `@parents`, `@locations`, and `@entrances`, which list an object's children, contents, ancestors, enclosing objects, and the exits leading into a room; `@classes`, which lists the public prototypes; `@players` and `@lastlog`, which list every player and when each last connected; `@wizards`, which lists the wizards; and `who` and `version` at the login prompt.
+- **Building and programming.** Locks with keys on any object, beyond the container's `key` (Section 4.5, "Locking"), once nl-moo issue 85 makes `accept` work for the shipped commands; whether a closed container shows its contents (`@opacity`); a generic note to read and write, and in-world news, which Section 18.5's standard messages on `#0` could carry; `@clearproperty`, which discards an own value so the inherited one shows again; `@copy`, which copies a method to another object; `@disown`, which detaches someone else's child from a fertile object; `@grep` and `@who-calls`, which search method bodies; `@dump`, which Section 18.9's world source would cover; feature objects, which add commands from an object a player has chosen rather than one in reach; and session options for brief room descriptions and for paging long output (`@mode`, `@more`).
+- **Accounts and operations.** Guest characters; registration by email (`@request`, `@registerme`, `@register`); recycling players (`@toad`) and handing a player's objects to another (`@grant`), which need the fate of the `players` row (Section 9.2, "Accounts"); a time limit on `@newt` (`@temp-newt`); `@shout`, an announcement to everyone; `@shutdown` with warnings to players, where today the operator stops the process; closing logins to everyone but wizards during maintenance (`@lock-login`); the address each connection comes from (`@net-who`); bans by network address (`@blacklist` and its relatives); and `@log`, a wizard's note in the log.
+
+**Why.** None of these is needed to run a world with a handful of players and a wizard who knows them, which is what the milestones aim at, and each adds a command and its tests. Several are small once mail, guests, or the fixes to nl-moo issues 85 and 86 exist.
+
+**How it fits.** Most are built-ins that read the world, or methods on `#7` like `@move`. The safety tools need per-player lists kept with the player, and `@check` needs the `events` log to name the method behind each message, which Section 10 already records.
 
 ---
 
