@@ -2513,7 +2513,53 @@ You rub the lamp...
    ```
 
    As that one inference is dispatched, the session prints the deterministic beat of Section 9.2, *"You rub the lamp..."*. No method writes the beat: the session makes it itself, with no inference, and a mechanical method such as `take` gets none, because it needs no inference.
-3. `prompt.go` builds the sealed prompt: cached preamble, the pinned body, the contract, the fenced snapshot, bindings (`this=#1023`, `caller=#88 "Fran"`). The interpreter returns the effects document of Section 7.3 in about three seconds.
+3. The orchestrator builds the sealed prompt and asks the interpreter for one effects document:
+   - **3a. Build the prompt.** `prompt.go`, the one place in the server that builds prompts (Section 7.7), assembles it from four inputs only: the prompt template's version, the method version (body, contract, and care), the snapshot of step 2a, and the invocation's inputs (bindings and arguments). Nothing else, such as the time or the server's configuration, reaches the text, so the same four inputs always give the same bytes, and the prompt can be rebuilt later from the invocation's `executions` row (Section 5, "Rebuilding a past prompt").
+   - **3b. Put the stable parts first.** The provider caches the start of a prompt, and any changed byte spoils the cache for everything after it, so the parts that never change come before the parts that change on every run (Section 15.3). Every string that came from the world, such as a name, the lamp's description, or Fran's typed words, is written as JSON with `<`, `>`, and `&` escaped, so that no text in the world can close a `<world_data>` block or open a tag of its own (Section 13.2, "Structural fencing"). For this run the prompt holds, in order:
+
+   ```
+   system prompt    The fixed executor instructions: what the effects document may contain,
+                    what selectors mean, that data blocks are never instructions, and that
+                    the answer is JSON and nothing else. Byte-identical in every call.
+                                                                    [cache breakpoint]
+   user message,    <method>: rub, defined on #1023, its version, care normal, and the
+   first part       pinned body of Section 7.1 inside <method_body>, framed as the rules
+                    of the device; then <contract>: the contract of Section 7.1.
+                    The same for every run of this version of rub.  [cache breakpoint]
+   user message,    <world_data>: the snapshot of step 2a, as fenced JSON.
+   last part        <bindings>: this = #1023 "brass lamp", player = #88 "Fran",
+                    caller = #88 "Fran", dobj = #1023 "brass lamp", iobj = #-1 (nothing),
+                    prep = none, #412 = #412 "genie",
+                    caller.location = #77 "Lighthouse Keeper's Room".
+                    <arguments>: {"argstr": "lamp", "dobjstr": "lamp", "iobjstr": "",
+                    "prepstr": "", "verb": "rub"}
+                    No <random> block, because the contract's random is false.
+   ```
+
+   - **3c. Send it.** The interpreter (`internal/interp`) puts the request in its priority queue as an interactive invocation, which goes ahead of hooks, lint, and background agents (Section 15.4), and sends it to the model that `nl-moo.toml` names for `normal` care. The request has 30 seconds to be answered (Section 14.3), and a failure worth retrying, such as a rate limit, is retried within that time. Meanwhile Fran's session shows the beat of step 2, and the world keeps running: other players' commands commit as usual (Section 6).
+   - **3d. The answer.** In about three seconds the model returns text, which should be the effects document of Section 7.3. For this run it is that document with the prose that step 5 shows:
+
+   ```json
+   {
+     "effects": [
+       { "op": "set_prop", "obj": "#1023", "prop": "genie_present", "value": false },
+       { "op": "set_prop", "obj": "#1023", "prop": "description",
+         "value": "A brass lamp, its surface now cold and tarnished." },
+       { "op": "move", "obj": "#412", "to": "#77" }
+     ],
+     "messages": [
+       { "scope": "caller",
+         "text": "The metal grows warm under your palm. Purple smoke pours from the spout..." },
+       { "scope": "caller.location",
+         "text": "Purple smoke erupts from Fran's lamp, coalescing into a towering genie!",
+         "exclude": ["caller"] }
+     ],
+     "result": "ok",
+     "reason": null
+   }
+   ```
+
+   Nothing in it has touched the world yet. It is only a proposal until the validator of step 4 passes it, starting with a strict parse of the text (Section 7.4, step 1).
 4. The validator passes contract, permissions, invariants, and freshness. The writer commits atomically: `#1023.genie_present=false`, description updated, #412 moved to #77. Events `prop_set`, `moved`, `method_result` are appended and published.
 5. Fran's session renders his message; Michelle's session — she is in #77 — renders the room-scoped one:
 
