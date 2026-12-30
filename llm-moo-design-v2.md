@@ -3,7 +3,7 @@
 **Status:** Draft for review  
 **Author:** Claude (with Fran Litterio)  
 **Date:** 2026-07-14  
-**Last updated:** 2026-12-29  
+**Last updated:** 2026-12-30  
 **Implementation language (server):** Go  
 **Client:** Line-oriented text over TCP (telnet, SSH, or a custom client)
 
@@ -2484,8 +2484,8 @@ Fran and Michelle are connected by telnet. Fran is in the Lighthouse Keeper's Ro
 You rub the lamp...
 ```
 
-1. The grammar resolves `rub lamp` → `invoke(#1023, "rub")` in microseconds. The session prints the deterministic beat immediately. No inference yet.
-2. The engine resolves `rub` up #1023's parent chain, finds an NL method at `normal` care, snapshots the declared reads (`genie_present: true`, `caller.location: #77`, ...), stamps them per-property, and hands the orchestrator a plan. `Calls` is empty, so the tree is one node: one inference, well inside the budget of 4.
+1. The grammar matches `rub lamp` in microseconds (Section 9.1): `rub` is the verb, and `lamp` matches #1023 in Fran's inventory. The parser's search, which looks at each candidate object together with its parent chain, finds the lamp's one `rub` method, the method of Section 7.1, which is defined on #1023 itself here; one inherited from a parent of the lamp would be found the same way. The result is `invoke(#1023, "rub")`. Nothing has been printed yet.
+2. The engine sees that `rub` is an NL method at `normal` care, snapshots the declared reads (`genie_present: true`, `caller.location: #77`, ...), stamps them per-property, and hands the orchestrator a plan. `Calls` is empty, so the tree is one node: one inference, well inside the budget of 4. As that inference is dispatched, the session prints the deterministic beat of Section 9.2, *"You rub the lamp..."*. No method writes the beat: the session makes it itself, with no inference, and a mechanical method such as `take` gets none, because it needs no inference.
 3. `prompt.go` builds the sealed prompt: cached preamble, the pinned body, the contract, the fenced snapshot, bindings (`this=#1023`, `caller=#88 "Fran"`). The interpreter returns the effects document of Section 7.3 in about three seconds.
 4. The validator passes contract, permissions, invariants, and freshness. The writer commits atomically: `#1023.genie_present=false`, description updated, #412 moved to #77. Events `prop_set`, `moved`, `method_result` are appended and published.
 5. Fran's session renders his message; Michelle's session — she is in #77 — renders the room-scoped one:
