@@ -2568,16 +2568,25 @@ You rub the lamp...
    - **4e. Freshness check.** On the writer goroutine, the engine compares each stamp in the read set of step 2b with the current world, and validates the document once more against the world as it now stands. Nothing the method read has changed in the three seconds of the inference (Michelle has only been standing in the room), so the document goes on unchanged. Had something changed, the engine would have committed the document anyway if the change did not matter to it, and otherwise rebuilt the prompt from a fresh snapshot and run the method once more (Section 6).
    - **4f. Commit and emit events.** In one atomic step on the writer goroutine, and one transaction in the store, the engine sets `#1023.genie_present` to `false`, sets the lamp's description, moves #412 into #77, and bumps the stamps of everything it changed, among them `(#1023, genie_present)`, `(#1023, description)`, `(#412, location)`, and `(#77, contents)`. The same transaction appends the events of Section 10: a `prop_set` for each property written that is readable, since a secret one emits nothing; a `moved` for #412, heard in #77, which names the lamp as the object whose method moved it; one event addressed to Fran alone with his message; and one heard in #77 with the room's message, whose payload lists Fran as excluded. The new world is then published, so later commands and snapshots see it, and the event bus delivers the events (step 5). The `moved` event would also run an `on_enter` hook on #77, if the room had one, as an invocation of its own after this commit (Section 4.3).
    - **4g. Log the execution.** The invocation's `executions` row (Section 5) records the method and its version, the model that answered, the snapshot by its hash, the prompt template's version, the inputs, the raw text of step 3d, the effects committed, and the verdict `committed`. With those, the prompt of step 3 can be rebuilt exactly.
-5. Fran's session renders his message; Michelle's session — she is in #77 — renders the room-scoped one:
+5. The event bus delivers the events of step 4f, and each session turns the ones it receives into text (Section 10):
+   - **5a. Publish.** Right after the commit, on the writer goroutine, the bus hands each event to the connected players in its audience, through each player's own bounded queue, which that player's session drains (Section 10, "Delivery"). An event has one audience: the players directly inside its `room`, less any it excludes, or its one `recipient` (Section 10, "Event scope").
+   - **5b. Who receives what.** Fran and Michelle are both directly inside #77, and nobody else is connected there.
+     - Fran's message is addressed to him alone, so only Fran's session receives it.
+     - The room's message is heard in #77, with Fran excluded, so only Michelle's session receives it.
+     - The `moved` event for the genie is heard in #77, so both sessions receive it.
+     - Each `prop_set` event is heard in the lamp's location, which is Fran himself, because the lamp is in his inventory. No player is inside Fran, so no session receives them; like every event, they stay in the `events` log.
+   - **5c. Render.** Each session writes the text of each message event it receives, wrapped to its own width, which `@option width=` or the client's reported window size sets (Section 9.2). Data events such as `moved` and `prop_set` are never turned into text for a telnet player: the `rub` method already narrated the genie's arrival, so the engine adds nothing (Section 10, "Whoever causes a change narrates it"). So the two terminals read:
 
-```
-                                    (Michelle's terminal)
-The metal grows warm under your      Purple smoke erupts from Fran's lamp,
-palm. Purple smoke pours from        coalescing into a towering genie!
-the spout...
-```
+   ```
+   (Fran's terminal)                    (Michelle's terminal)
+   > rub lamp
+   You rub the lamp...
+   The metal grows warm under your      Purple smoke erupts from Fran's lamp,
+   palm. Purple smoke pours from        coalescing into a towering genie!
+   the spout...
+   ```
 
-   Same canonical events, same text, no extra inference — the prose came from the effects document. The genie's `moved` event reaches both sessions too, but as data rather than text: the `rub` method already narrated the genie's arrival, so the engine adds nothing (Section 10).
+   Fran's first two lines are his command and the beat of step 2, and the rest is the method's prose for him. Michelle sees no beat, because only the session of the player who typed the command prints one. Everything both of them read was written by the one inference of step 3, so no further inference was needed to describe the scene to each of them, and the `events` log keeps exactly the sentences they read.
 
 6. **Michelle:** `ask genie for a wish`. The grammar misses (the genie has no method named or aliased `ask`), stage 2 resolves it to `invoke(#412, "wish", {for: "a wish"})` with one `routine` call, and Michelle sees "(You meant: ask the genie for a wish.)". The genie's `wish` is `high` care — it can create objects — so it runs on the strong model with a verification pass: two inferences, ~8 seconds, and the Programmer's guidance that zero-sum outcomes belong at `high` earns its keep. Both sessions see the result.
 
