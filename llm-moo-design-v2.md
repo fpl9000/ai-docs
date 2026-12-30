@@ -2484,8 +2484,35 @@ Fran and Michelle are connected by telnet. Fran is in the Lighthouse Keeper's Ro
 You rub the lamp...
 ```
 
-1. The grammar matches `rub lamp` in microseconds (Section 9.1): `rub` is the verb, and `lamp` matches #1023 in Fran's inventory. The parser's search, which looks at each candidate object together with its parent chain, finds the lamp's one `rub` method, the method of Section 7.1, which is defined on #1023 itself here; one inherited from a parent of the lamp would be found the same way. The result is `invoke(#1023, "rub")`. Nothing has been printed yet.
-2. The engine sees that `rub` is an NL method at `normal` care, snapshots the declared reads (`genie_present: true`, `caller.location: #77`, ...), stamps them per-property, and hands the orchestrator a plan. `Calls` is empty, so the tree is one node: one inference, well inside the budget of 4. As that inference is dispatched, the session prints the deterministic beat of Section 9.2, *"You rub the lamp..."*. No method writes the beat: the session makes it itself, with no inference, and a mechanical method such as `take` gets none, because it needs no inference.
+1. The grammar matches `rub lamp` in microseconds, on the world-writer goroutine, in the same step that will start the method (Section 9.1). It takes every step of Section 9.1's stage 1, in order:
+   - **1a. Built-ins.** `rub` is not the name of a built-in command (Section 9.3), so the line goes on to the method search.
+   - **1b. Shorthand.** The line does not start with `"` or `:`, so it is not rewritten as `say` or `emote`.
+   - **1c. Verb.** The parser gathers the names and aliases of every method on Fran (#88), on the room (#77), and on each object in reach (Fran's inventory and the room's contents), each with its parent chain, and looks for the longest run of words at the start of the line that is one of them. `rub lamp` is not, and `rub` is, because the lamp has a method named `rub`, so the verb is `rub`. Had no run matched, the parser would have tried the whole line as the name of an exit in the room before deciding that stage 1 had missed.
+   - **1d. Preposition.** No word of the rest of the line, `lamp`, begins a preposition, so `lamp` is the direct-object phrase, and there is no preposition and no indirect-object phrase.
+   - **1e. Objects.** `lamp` is matched by name and alias against Fran's inventory and the room's contents. The brass lamp's alias `lamp` matches it exactly, so the direct object is #1023. A phrase that matched nothing would have been tried again without a leading article, and one that matched several objects would have got the disambiguation prompt.
+   - **1f. Search.** The parser looks for a method whose name or an alias is `rub` and whose signature fits the command: first on Fran and up his parent chain, then on the room and up its chain, then on the direct object #1023 and up its chain. The indirect object is #-1, so it is skipped. Neither Fran's chain nor the room's has a `rub`. On #1023 itself the parser finds the lamp's one `rub` method, the method of Section 7.1, whose signature `this none none` fits: the direct-object phrase named the object the method was found through, and the command has no preposition and no indirect object. Had the lamp inherited `rub` from a parent, the parser would have found it the same way, by going on up #1023's chain.
+   - **1g. Misses.** A method was found, so neither LambdaMOO's *"I see no lamp here."* nor stage 2 is needed.
+
+   The result is `invoke(#1023, "rub")`, with `dobj` bound to #1023, `iobj` to #-1, `prep` to null, and `args` to the words as typed (`verb` is "rub", `argstr` and `dobjstr` are "lamp", and `prepstr` and `iobjstr` are empty). Nothing has been printed yet.
+2. The engine sees that `rub` is an NL method at `normal` care. It cannot run on the writer goroutine, because an inference takes seconds, so the engine prepares it for the orchestrator:
+   - **2a. Snapshot the declared reads.** On the writer goroutine, the engine resolves each selector in the method's `Reads` (Section 7.1) against the world as it stands, with the read rights of the lamp's owner, whose authority the method runs with (Section 7.8, "Resolving a selector"): `this.genie_present` is `true`, `this.description` is the lamp's current description, `caller.name` is "Fran", and `caller.location` is #77. It also resolves the object selectors of the contract, `#412` and `caller.location`, so that the interpreter knows what each names, and adds the name and text properties of every object mentioned (#1023, #88, #77, and #412), so that the prose can be grammatical (Section 7.7, item 4).
+   - **2b. Stamp them per property.** Every property and engine-maintained field that those resolutions passed through goes into the invocation's read set with its version stamp, which says which commit last changed it (Section 6): `(#1023, genie_present)`, `(#1023, description)`, `(#88, name)`, `(#88, location)`, and the text properties of each object mentioned. A property found on a parent also records each object passed on the way up, because a value added lower down would change what the read sees. Stamps are kept per property and per field, not per object, so a write to any other property of the lamp or of Fran does not make this run stale.
+   - **2c. Plan the inference.** The engine resolves the calls that the contract allows (Section 8.2). `Calls` is empty, so the call tree is one node, and the engine hands the orchestrator this plan. The design gives a plan no fixed format; written out, it holds:
+
+   ```
+   invocation   rub on #1023, defined on #1023, typed by #88 "Fran"
+   method       natural-language, care normal, runs with its owner's authority
+   bindings     this=#1023, caller=#88, dobj=#1023, iobj=#-1, prep=null
+   callees      none, so nothing to inline (Section 8.3) and no call_method tool (Section 8.4)
+   inferences   1, on the model that nl-moo.toml names for normal (Section 7.5);
+                no verification pass, which only high care has
+   budget       1 of the default 4 (Section 8.5)
+   random       none, because the contract's random is false (Section 7.6)
+   timeout      30 s, then the lamp's fallback rule if it has one (Sections 4.3 and 14.3)
+   read set     the stamps of step 2b, checked again at commit (Section 6)
+   ```
+
+   As that one inference is dispatched, the session prints the deterministic beat of Section 9.2, *"You rub the lamp..."*. No method writes the beat: the session makes it itself, with no inference, and a mechanical method such as `take` gets none, because it needs no inference.
 3. `prompt.go` builds the sealed prompt: cached preamble, the pinned body, the contract, the fenced snapshot, bindings (`this=#1023`, `caller=#88 "Fran"`). The interpreter returns the effects document of Section 7.3 in about three seconds.
 4. The validator passes contract, permissions, invariants, and freshness. The writer commits atomically: `#1023.genie_present=false`, description updated, #412 moved to #77. Events `prop_set`, `moved`, `method_result` are appended and published.
 5. Fran's session renders his message; Michelle's session — she is in #77 — renders the room-scoped one:
